@@ -121,7 +121,7 @@ services:
     restart: unless-stopped
 
   s3:
-    image: ministackorg/ministack:1.5.42@sha256:f215f6e18f314a772301a7bb64819d26d2b736739cce99ccc7b53048ffbb4b1f # ministack 1.5.42
+    image: ministackorg/ministack:1.5.45@sha256:fff1ea43e5cfd65726fc76ddcfa1c0cf8ca05048ee00ef6c91a927e22d882e34 # ministack 1.5.42
     network_mode: service:ctlnet
     environment:
       SERVICES: s3
