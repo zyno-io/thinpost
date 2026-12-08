@@ -15,7 +15,8 @@ describe('delivery progress fields', () => {
             hasCompletedAttempt: false,
             lastOutcome: null,
             lastOutcomeKey: null,
-            lastSmtpCode: null
+            lastSmtpCode: null,
+            lastSmtpText: null
         });
     });
 
@@ -50,6 +51,37 @@ describe('delivery progress fields', () => {
         expect(progress.retryAttempts).toBeNull();
         expect(progress.nextAttemptAt).toBeNull();
         expect(progress.lastSmtpCode).toBeNull();
+    });
+
+    it('reads reply text only with a 4xx or 5xx code and only when it matches the server contract', () => {
+        const text = '5.1.1 <ada@example.org>: Recipient address rejected: User unknown';
+        const read = (code: unknown, value: unknown) => readDeliveryProgress({ ...base, last_smtp_code: code, last_smtp_text: value }).lastSmtpText;
+        expect(read(550, text)).toBe(text);
+        expect(read(451, 'a')).toBe('a');
+        expect(read(550, 'x'.repeat(256))).toBe('x'.repeat(256));
+        expect(hasDeliveryProgress({ ...base, last_smtp_text: text })).toBe(false);
+        expect(readDeliveryProgress({ ...base, last_smtp_text: text }).lastSmtpText).toBeNull();
+        for (const code of [0, 250, 399, 600, 999, 2.5, '550', null, undefined]) expect(read(code, text)).toBeNull();
+        for (const bad of [
+            '',
+            ' leading',
+            'trailing ',
+            'two  spaces',
+            'tab\there',
+            'line\nbreak',
+            'esc\u001b[0m',
+            'nul\u0000',
+            'del\u007f',
+            'caf\u00e9',
+            '\u202eevil',
+            'x'.repeat(257),
+            42,
+            {},
+            ['a'],
+            null
+        ]) {
+            expect(read(550, bad)).toBeNull();
+        }
     });
 
     it('never echoes an unrecognized outcome', () => {

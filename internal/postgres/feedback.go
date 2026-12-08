@@ -113,16 +113,20 @@ func (r *Repository) RecordUnsubscribe(ctx context.Context, deliveryID string) e
 // suppression list with the given reason (unsubscribe or spam_complaint) and
 // origin recipient. A recipient-originated entry replaces a weaker one
 // (spam_complaint > unsubscribe > hard_bounce > manual) and never a stronger or
-// equal one. The address stays inside SQL.
+// equal one; replacing an expiring hard bounce makes the entry permanent, and
+// an expired entry is replaced outright. The address stays inside SQL.
 func upsertRecipientSuppression(ctx context.Context, tx *sql.Tx, deliveryID, reason string) error {
 	suppressionID, err := newOpaqueID()
 	if err != nil {
 		return err
 	}
+	if err = deleteExpiredRecipientSuppression(ctx, tx, deliveryID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,source_message_id)
 		SELECT $1,r.app_id,r.address,r.address_lower,r.domain_lower,$3::text,'recipient',r.message_id
 		FROM deliveries d JOIN message_recipients r ON r.message_id=d.message_id AND r.recipient_index=d.recipient_index WHERE d.id=$2
-		ON CONFLICT (app_id,address_lower) DO UPDATE SET reason=EXCLUDED.reason,origin=EXCLUDED.origin,source_message_id=EXCLUDED.source_message_id
+		ON CONFLICT (app_id,address_lower) DO UPDATE SET reason=EXCLUDED.reason,origin=EXCLUDED.origin,source_message_id=EXCLUDED.source_message_id,expires_at=NULL
 		WHERE `+suppressionRank("suppressions.reason")+` < `+suppressionRank("EXCLUDED.reason"), suppressionID, deliveryID, reason)
 	return err
 }

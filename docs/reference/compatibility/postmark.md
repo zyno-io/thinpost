@@ -147,7 +147,7 @@ Reason mapping: `hard_bounce` is `HardBounce`, `spam_complaint` is `SpamComplain
 
 `POST .../suppressions` and `POST .../suppressions/delete` take `{"Suppressions": [{"EmailAddress": "user@example.net"}]}` with at most 50 entries (more is 422, `ErrorCode` 1410). The response is HTTP 200 with one result per entry: `EmailAddress`, `Status` (`Suppressed`, `Deleted` or `Failed`) and `Message`. An invalid address fails only its own entry.
 
-- Added entries have reason `manual` and origin `api`.
+- Added entries have reason `manual` and origin `api`. Adding an address that has an active expiring `hard_bounce` entry leaves that entry as it is (only the console can make it permanent). Entries that have expired are not listed (and are not shown by `dump`); the wire format has no field for an expiry. See [Suppressions](/guide/suppressions#where-entries-come-from).
 - Removal is idempotent but only applies to entries that are not recipient-originated. Removing a `hard_bounce`, `spam_complaint` or `unsubscribe` entry created by the recipient side, or any `spam_complaint`, returns `Failed` with the message "You do not have the required authority to change this suppression." Such entries can be removed in the console only.
 
 Postmark's other suppression behavior (streams other than `outbound`, `EmailAddress` filtering) is not implemented. See [Suppressions](/guide/suppressions).

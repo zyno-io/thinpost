@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/zyno-io/thinpost/internal/edgeprotocol"
 	"github.com/zyno-io/thinpost/internal/oplog"
 	"github.com/zyno-io/thinpost/internal/postgres"
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 )
 
 type fakeStream struct {
@@ -551,7 +553,7 @@ func TestCommittedDeliveryResultIsLoggedWithIDsOnly(t *testing.T) {
 	go func() { done <- runner.Run(ctx) }()
 	open := (<-out).GetOpen()
 	in <- readyFrame(open)
-	in <- &controlv1.EdgeFrame{Body: &controlv1.EdgeFrame_Result{Result: &controlv1.DeliveryResult{AttemptId: "attempt", DeliveryId: "delivery", Epoch: 1, Outcome: controlv1.DeliveryOutcome_DELIVERY_OUTCOME_ROUTE_REJECTED, SmtpCode: 554}}}
+	in <- &controlv1.EdgeFrame{Body: &controlv1.EdgeFrame_Result{Result: &controlv1.DeliveryResult{AttemptId: "attempt", DeliveryId: "delivery", Epoch: 1, Outcome: controlv1.DeliveryOutcome_DELIVERY_OUTCOME_ROUTE_REJECTED, SmtpCode: 554, SmtpText: "5.7.1 blocked"}}}
 	select {
 	case frame := <-out:
 		if frame.GetResultAck() == nil {
@@ -600,6 +602,30 @@ func TestReplayedDeliveryResultIsNotLoggedAgain(t *testing.T) {
 	defer mu.Unlock()
 	if len(lines) != 0 {
 		t.Fatalf("replay was logged: %q", lines)
+	}
+}
+
+func TestMapResultReplyText(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		code   uint32
+		text   string
+		wanted string
+	}{
+		{"passes through", 550, "5.1.1 no such user", "5.1.1 no such user"},
+		{"exactly the limit", 550, strings.Repeat("a", smtpreply.MaxBytes), strings.Repeat("a", smtpreply.MaxBytes)},
+		{"over the limit", 550, strings.Repeat("a", smtpreply.MaxBytes+1), ""},
+		{"no reply code", 0, "5.1.1 no such user", ""},
+		{"accepted", 250, "2.0.0 queued", ""},
+		{"empty", 550, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &controlv1.DeliveryResult{AttemptId: "attempt", DeliveryId: "delivery", Epoch: 1, Outcome: controlv1.DeliveryOutcome_DELIVERY_OUTCOME_REJECTED, SmtpCode: tc.code, SmtpText: tc.text}
+			got, err := mapResult("worker", "journal", r)
+			if err != nil || got.SMTPText != tc.wanted {
+				t.Fatalf("%q %v", got.SMTPText, err)
+			}
+		})
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zyno-io/thinpost/internal/admin"
 	"github.com/zyno-io/thinpost/internal/submission"
 )
 
@@ -255,6 +256,113 @@ func TestProviderSuppressionsPostgres(t *testing.T) {
 		}
 		if _, err := repo.SuppressedRecipients(ctx, app, []string{"a@example.net"}); err == nil {
 			t.Fatal("check with closed gate")
+		}
+	})
+
+	t.Run("expired entries are absent and expiring ones can be made permanent", func(t *testing.T) {
+		xapp, xkey := id(), id()
+		exec(`INSERT INTO apps(id,name) VALUES ($1,'Expiry')`, xapp)
+		exec(`INSERT INTO api_keys(id,digest,app_id) VALUES ($1,$2,$3)`, xkey, []byte(strings.Repeat("z", 32)), xapp)
+		xk := submission.App{ID: xapp, KeyID: xkey}
+		put := func(address, expires string) string {
+			sid := id()
+			lower, domain, _, _ := recipientKeys(address)
+			exec(`INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,created_at,expires_at) VALUES ($1,$2,$3,$4,$5,'hard_bounce','recipient',now()-interval '40 days',`+expires+`)`, sid, xapp, address, lower, domain)
+			return sid
+		}
+		expired, active, permanent := put("expired@example.net", "now()-interval '1 day'"), put("active@example.net", "now()+interval '5 days'"), put("permanent@example.net", "NULL")
+		// Provider list (Postmark and Resend shapes), console list and count.
+		items, more, err := repo.ListProviderSuppressions(ctx, xapp, submission.ProviderSuppressionFilter{Limit: 100})
+		if err != nil || more || len(items) != 2 {
+			t.Fatal("provider list", items, more, err)
+		}
+		for _, item := range items {
+			if item.ID == expired {
+				t.Fatal("provider list returned an expired entry")
+			}
+		}
+		// An expired entry can still anchor a cursor.
+		if _, _, err = repo.ListProviderSuppressions(ctx, xapp, submission.ProviderSuppressionFilter{Limit: 1, After: expired}); err != nil {
+			t.Fatal("expired anchor", err)
+		}
+		page, err := repo.ListSuppressions(ctx, xapp, admin.SuppressionQuery{Limit: 10})
+		if err != nil || len(page.Suppressions) != 2 {
+			t.Fatal("console list", page, err)
+		}
+		for _, item := range page.Suppressions {
+			switch item.ID {
+			case expired:
+				t.Fatal("console list returned an expired entry")
+			case active:
+				if item.ExpiresAt == nil || time.Until(*item.ExpiresAt) < 4*24*time.Hour {
+					t.Fatal("expiring entry lacks its expiry", item)
+				}
+			case permanent:
+				if item.ExpiresAt != nil {
+					t.Fatal("permanent entry has an expiry", item)
+				}
+			}
+		}
+		if n, err := repo.SuppressedRecipients(ctx, xapp, []string{"expired@example.net", "active@example.net", "permanent@example.net"}); err != nil || n != 2 {
+			t.Fatal("count", n, err)
+		}
+		// Deleting an expired entry finds nothing; the provider delete reports it
+		// as already absent and leaves the row.
+		if n, err := repo.DeleteSuppressions(ctx, "operator", xapp, []string{expired}); err != nil || n != 0 {
+			t.Fatal("delete of an expired entry", n, err)
+		}
+		if got, err := repo.DeleteProviderSuppressions(ctx, xk, []string{"expired@example.net"}); err != nil || !got[0] {
+			t.Fatal("provider delete of an expired entry", got, err)
+		}
+		// An expiring entry is recipient-originated, so only the console removes it.
+		if got, err := repo.DeleteProviderSuppressions(ctx, xk, []string{"active@example.net"}); err != nil || got[0] {
+			t.Fatal("provider delete of an expiring bounce", got, err)
+		}
+		// A manual add replaces an expired entry (a new ID, reported as added) ...
+		results, err := repo.AddSuppressions(ctx, "operator", xapp, []string{"Expired@Example.net"})
+		if err != nil || results[0].Status != "added" || results[0].Suppression.ID == expired || results[0].Suppression.Reason != "manual" || results[0].Suppression.ExpiresAt != nil || results[0].Suppression.Address != "Expired@Example.net" {
+			t.Fatal("add over an expired entry", results, err)
+		}
+		// ... makes an active expiring bounce permanent, keeping its ID ...
+		results, err = repo.AddSuppressions(ctx, "operator", xapp, []string{"active@example.net"})
+		if err != nil || results[0].Status != "added" || results[0].Suppression.ID != active || results[0].Suppression.Reason != "manual" || results[0].Suppression.Origin != "console" || results[0].Suppression.ExpiresAt != nil || results[0].Suppression.SourceMessageID != "" {
+			t.Fatal("add over an expiring entry", results, err)
+		}
+		var expires sql.NullTime
+		if err = owner.QueryRowContext(ctx, `SELECT expires_at FROM suppressions WHERE id=$1`, active).Scan(&expires); err != nil || expires.Valid {
+			t.Fatal("the entry still expires", expires, err)
+		}
+		// ... and leaves a permanent entry alone.
+		results, err = repo.AddSuppressions(ctx, "operator", xapp, []string{"permanent@example.net"})
+		if err != nil || results[0].Status != "exists" || results[0].Suppression.ID != permanent || results[0].Suppression.Reason != "hard_bounce" {
+			t.Fatal("add over a permanent entry", results, err)
+		}
+		var audits int
+		if err = owner.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE app_id=$1 AND action='suppression.added'`, xapp).Scan(&audits); err != nil || audits != 2 {
+			t.Fatal("audit rows for the two adds", audits, err)
+		}
+		// The provider add path does not convert: the entry stays an expiring,
+		// recipient-originated hard bounce.
+		kept := put("api-add@example.net", "now()+interval '2 days'")
+		if err = repo.AddProviderSuppressions(ctx, xk, []string{"api-add@example.net"}); err != nil {
+			t.Fatal(err)
+		}
+		var reason, origin string
+		var noExpiry bool
+		if err = owner.QueryRowContext(ctx, `SELECT reason,origin,expires_at IS NULL FROM suppressions WHERE id=$1`, kept).Scan(&reason, &origin, &noExpiry); err != nil || reason != "hard_bounce" || origin != "recipient" || noExpiry {
+			t.Fatal("provider add over an expiring entry", reason, origin, noExpiry, err)
+		}
+		// Expired rows are physically removed by both delete paths.
+		gone1, gone2 := put("gone1@example.net", "now()-interval '2 days'"), put("gone2@example.net", "now()-interval '2 days'")
+		if n, err := repo.DeleteSuppressions(ctx, "operator", xapp, []string{gone1}); err != nil || n != 0 {
+			t.Fatal("console delete of an expired entry", n, err)
+		}
+		if got, err := repo.DeleteProviderSuppressions(ctx, xk, []string{"gone2@example.net"}); err != nil || !got[0] {
+			t.Fatal("provider delete of an expired entry", got, err)
+		}
+		var left int
+		if err = owner.QueryRowContext(ctx, `SELECT count(*) FROM suppressions WHERE id=ANY($1)`, []string{gone1, gone2}).Scan(&left); err != nil || left != 0 {
+			t.Fatal("expired rows linger", left, err)
 		}
 	})
 }

@@ -26,6 +26,7 @@ import (
 	"github.com/zyno-io/thinpost/internal/journal"
 	"github.com/zyno-io/thinpost/internal/oplog"
 	"github.com/zyno-io/thinpost/internal/postgres"
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 	"github.com/zyno-io/thinpost/internal/submission"
 )
 
@@ -985,10 +986,16 @@ func mapResult(worker, journalID string, result *controlv1.DeliveryResult) (deli
 	if result.SmtpCode < 400 || result.SmtpCode > 599 || !journal.ValidEnhanced(enhanced) || int(enhanced[0]-'0') != int(result.SmtpCode)/100 {
 		enhanced = ""
 	}
+	// The reply text is advisory too: it is dropped unless it accompanies a
+	// reply code and fits. The store cleans it again before it is written.
+	text := result.SmtpText
+	if result.SmtpCode < 400 || result.SmtpCode > 599 || len(text) > smtpreply.MaxBytes {
+		text = ""
+	}
 	if result.SmtpCode < 400 || result.SmtpCode > 599 {
 		stage = ""
 	}
-	return delivery.Result{AttemptID: result.AttemptId, DeliveryID: result.DeliveryId, WorkerID: worker, JournalID: journalID, Epoch: result.Epoch, Outcome: outcome, SMTPCode: int(result.SmtpCode), SMTPStage: stage, SMTPEnhanced: enhanced}, nil
+	return delivery.Result{AttemptID: result.AttemptId, DeliveryID: result.DeliveryId, WorkerID: worker, JournalID: journalID, Epoch: result.Epoch, Outcome: outcome, SMTPCode: int(result.SmtpCode), SMTPStage: stage, SMTPEnhanced: enhanced, SMTPText: text}, nil
 }
 
 // maxReportedSources bounds a worker's Ready source list.

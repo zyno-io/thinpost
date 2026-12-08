@@ -18,7 +18,7 @@ description = "Fixture secrets in tests"
 condition = "OR"
 targetRules = ["generic-api-key"]
 paths = [
-  '''^internal/(bounceingest|controlsession|controlapp|edgesession|postgres|feedback)/[^/]+_test\.go$''',
+  '''^internal/(bounceingest|controlsession|controlapp|edgesession|postgres|feedback|smtpreply)/[^/]+_test\.go$''',
   '''^internal/webhook/format/[^/]+_test\.go$''',
   '''^tests/sdk-contract/fixture/main\.go$''',
   '''^ui/tests/e2e/fixtures/console\.ts$''',

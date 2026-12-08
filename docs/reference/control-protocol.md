@@ -275,7 +275,8 @@ The control plane validates the request against the delivery it sent (identity f
 | `outcome` | DeliveryOutcome | The outcome. |
 | `smtp_code` | uint32 | The SMTP reply code, or `0`. |
 | `smtp_stage` | SmtpStage | The command that drew `smtp_code`: `MAIL`, `RCPT` or `DATA`. Unspecified for setup replies. |
-| `smtp_enhanced` | string | The RFC 3463 enhanced status code, matching `^[245]\.\d{1,3}\.\d{1,3}$`, parsed from the start of the reply. Reply text is never carried. |
+| `smtp_enhanced` | string | The RFC 3463 enhanced status code, matching `^[245]\.\d{1,3}\.\d{1,3}$`, parsed from the start of the reply. |
+| `smtp_text` | string | Added at schema 54. The text of the 4xx or 5xx reply that drew `smtp_code`, cleaned by the Edge: printable ASCII, multi-line replies joined with single spaces, the per-delivery bounce token masked as `b+<token>`, at most 256 bytes (ending in `...` when cut). Empty when there is no such reply, and in a result replayed from the journal. Never logged. Older Edges never send it, and older control planes ignore and echo it. |
 
 | `DeliveryOutcome` | Meaning |
 | --- | --- |
@@ -285,7 +286,7 @@ The control plane validates the request against the delivery it sent (identity f
 | `ROUTE_REJECTED` | The endpoint rejected the connection during greeting, EHLO or STARTTLS, before an envelope was presented. 4xx or 5xx code. The control plane can try another route. |
 | `RECIPIENT_POLICY_DENIED` | A recipient policy denied the address before any start request. `smtp_code` is zero. The control plane applies the recipient allowlist itself and holds the delivery without involving the Edge. The value is kept so the control plane still handles it from an older Edge, which applied its own copy of the policy. The current Edge never sends it. |
 
-`smtp_stage` and `smtp_enhanced` apply only to a 4xx or 5xx reply. The control plane drops a stage or enhanced code it cannot validate (a stage on a non-error code, an enhanced code that is malformed or whose class digit disagrees with the reply code) rather than failing the result.
+`smtp_stage` and `smtp_enhanced` apply only to a 4xx or 5xx reply. The control plane drops a stage or enhanced code it cannot validate (a stage on a non-error code, an enhanced code that is malformed or whose class digit disagrees with the reply code) rather than failing the result. It does the same with `smtp_text`: it cleans the text again, and drops it when the code is not 4xx or 5xx or the text is not valid, so the result never fails because of the text.
 
 The control plane commits each result to its database before it sends `ResultAcknowledgement`:
 
@@ -293,7 +294,7 @@ The control plane commits each result to its database before it sends `ResultAck
 | --- | --- | --- |
 | `result` | DeliveryResult | The committed result, echoed unchanged. |
 
-The Edge compares every field (attempt, delivery, epoch, outcome, code, stage and enhanced code) with the result it reported. A mismatch ends the session with `FAILED_PRECONDITION`. A matching acknowledgement deletes the entry from the journal.
+The Edge compares every field except `smtp_text` (attempt, delivery, epoch, outcome, code, stage and enhanced code) with the result it reported. The text is left out because a replayed result has none and the control plane stores its own cleaned copy; the first committed result's text is kept. A mismatch ends the session with `FAILED_PRECONDITION`. A matching acknowledgement deletes the entry from the journal.
 
 ### Bounce messages
 
@@ -493,7 +494,7 @@ After replay, the control plane accepts a `DeliveryResult` only for the delivery
 
 ## Journal and acknowledgements
 
-The Edge keeps a metadata-only attempt journal in a private, regular file (mode `0600`) on a persistent volume. It stores attempt and delivery IDs, epoch, start and finish times, outcome, SMTP code, stage and enhanced code. It never stores recipients, bodies or reply text. It is not a mail queue.
+The Edge keeps a metadata-only attempt journal in a private, regular file (mode `0600`) on a persistent volume. It stores attempt and delivery IDs, epoch, start and finish times, outcome, SMTP code, stage and enhanced code. It never stores recipients, bodies or reply text, so a result replayed after a lost session carries no `smtp_text`. It is not a mail queue.
 
 | Property | Behavior |
 | --- | --- |

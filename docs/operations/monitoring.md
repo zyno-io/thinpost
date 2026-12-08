@@ -121,7 +121,7 @@ A rising `auth_invalid` or `auth_blocked` points to a client with a wrong or rev
 
 Rules that keep logs safe to ship to a shared log system:
 
-- Remote SMTP reply text is discarded. Only the stage and reply code are logged.
+- Remote SMTP reply text is never logged. Only the stage and reply code are logged. The text is stored with the attempt and shown in the console.
 - HTTP panics log a route class and a stack, never the URL.
 - Both binaries refuse to start when `GRPC_BINARY_LOG_FILTER` is set, because gRPC binary logs record recipients and MIME.
 - Never enable client tracing (S3 client trace, database driver tracers, HTTP client dumps).

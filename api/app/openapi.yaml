@@ -109,7 +109,9 @@ paths:
       description: >-
         Same body as the operator API's getAppMessage: metadata, all recorded
         recipients and delivery states, no bodies. Not audited; the subject of an
-        Enhanced Protection message is withheld.
+        Enhanced Protection message is withheld. Each delivery can carry
+        last_smtp_text, the remote mail server's cleaned reply text for its last
+        failed attempt; it is untrusted remote wording and can contain addresses.
       responses:
         '200':
           description: Message detail

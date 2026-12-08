@@ -17,6 +17,7 @@ import (
 	"github.com/zyno-io/thinpost/internal/delivery"
 	"github.com/zyno-io/thinpost/internal/edgeprotocol"
 	"github.com/zyno-io/thinpost/internal/journal"
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 	"github.com/zyno-io/thinpost/internal/smtptransport"
 )
 
@@ -53,7 +54,8 @@ type Worker struct {
 // activated its database-issued fence. It checks the final MIME again, commits
 // the attempt before connecting, and commits the result before returning it.
 // A journal error is fatal to claiming more work until recovery. The worker
-// never stores recipients, message contents, or SMTP error text in its journal.
+// never stores recipients, message contents, or SMTP error text in its journal;
+// the cleaned reply text is reported on the live result only and never journaled.
 func (w *Worker) Execute(ctx context.Context, fence journal.Fence, start *controlv1.DeliveryStart, mime []byte, authorized func() bool, permit func(context.Context, *controlv1.DeliveryStart) error) (*controlv1.DeliveryResult, error) {
 	if ctx.Err() != nil || w.Journal == nil || w.Dialer == nil || w.HeloName == "" || authorized == nil || permit == nil || !authorized() || !edgeprotocol.VerifyMessage(start, mime) || start.Epoch != fence.Epoch {
 		return nil, errors.New("invalid delivery execution request")
@@ -134,7 +136,7 @@ func (w *Worker) Execute(ctx context.Context, fence journal.Fence, start *contro
 	kind := journal.Rejected
 	result := controlv1.DeliveryOutcome_DELIVERY_OUTCOME_REJECTED
 	code := 0
-	var stage, enhanced string
+	var stage, enhanced, text string
 	var protoStage controlv1.SmtpStage
 	switch outcome {
 	case smtptransport.Accepted:
@@ -161,6 +163,11 @@ func (w *Worker) Execute(ctx context.Context, fence journal.Fence, start *contro
 			if stage != "" && journal.ValidEnhanced(smtpErr.Enhanced) {
 				enhanced = smtpErr.Enhanced
 			}
+			// The journal holds no text: it travels on this live result only.
+			// Valid also guarantees the proto string is valid UTF-8.
+			if t := smtpErr.Text(); smtpreply.Valid(t) {
+				text = t
+			}
 			if errors.Is(attemptErr, smtptransport.ErrRouteRejected) {
 				kind = journal.RouteRejected
 				result = controlv1.DeliveryOutcome_DELIVERY_OUTCOME_ROUTE_REJECTED
@@ -172,7 +179,7 @@ func (w *Worker) Execute(ctx context.Context, fence journal.Fence, start *contro
 	if err = w.Journal.CompleteReply(start.AttemptId, kind, code, stage, enhanced, time.Now()); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrJournal, err)
 	}
-	return &controlv1.DeliveryResult{AttemptId: start.AttemptId, DeliveryId: start.DeliveryId, Epoch: start.Epoch, Outcome: result, SmtpCode: uint32(code), SmtpStage: protoStage, SmtpEnhanced: enhanced}, nil
+	return &controlv1.DeliveryResult{AttemptId: start.AttemptId, DeliveryId: start.DeliveryId, Epoch: start.Epoch, Outcome: result, SmtpCode: uint32(code), SmtpStage: protoStage, SmtpEnhanced: enhanced, SmtpText: text}, nil
 }
 
 // chooseSource resolves the delivery's source address and HELO name. Both must

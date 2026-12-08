@@ -466,7 +466,7 @@ func (d replyDialer) Dial(context.Context, netip.Addr, netip.Addr, string, strin
 	return client, nil
 }
 
-func TestResultsCarryStageAndEnhancedCodeWithoutReplyText(t *testing.T) {
+func TestResultsCarryStageEnhancedCodeAndReplyTextButJournalHoldsNone(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		dialer   replyDialer
@@ -474,14 +474,15 @@ func TestResultsCarryStageAndEnhancedCodeWithoutReplyText(t *testing.T) {
 		journal  string
 		enhanced string
 		code     uint32
+		text     string
 	}{
-		{"rcpt 5.1.1", replyDialer{rcpt: "550 5.1.1 <to@example.net> unknown user"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "5.1.1", 550},
-		{"rcpt 5.1.10", replyDialer{rcpt: "550 5.1.10 recipient not found"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "5.1.10", 550},
-		{"rcpt no enhanced code", replyDialer{rcpt: "550 no such user"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "", 550},
-		{"rcpt 4xx", replyDialer{rcpt: "450 4.2.1 mailbox busy"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "4.2.1", 450},
-		{"mail from", replyDialer{mail: "550 5.7.1 blocked"}, controlv1.SmtpStage_SMTP_STAGE_MAIL, "MAIL", "5.7.1", 550},
-		{"data", replyDialer{data: "554 5.7.1 spam"}, controlv1.SmtpStage_SMTP_STAGE_DATA, "DATA", "5.7.1", 554},
-		{"mismatched class", replyDialer{rcpt: "550 4.1.1 odd"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "", 550},
+		{"rcpt 5.1.1", replyDialer{rcpt: "550 5.1.1 <to@example.net> unknown user"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "5.1.1", 550, "5.1.1 <to@example.net> unknown user"},
+		{"rcpt 5.1.10", replyDialer{rcpt: "550 5.1.10 recipient not found"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "5.1.10", 550, "5.1.10 recipient not found"},
+		{"rcpt no enhanced code", replyDialer{rcpt: "550 no such user"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "", 550, "no such user"},
+		{"rcpt 4xx", replyDialer{rcpt: "450 4.2.1 mailbox busy"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "4.2.1", 450, "4.2.1 mailbox busy"},
+		{"mail from", replyDialer{mail: "550 5.7.1 blocked"}, controlv1.SmtpStage_SMTP_STAGE_MAIL, "MAIL", "5.7.1", 550, "5.7.1 blocked"},
+		{"data", replyDialer{data: "554 5.7.1 spam"}, controlv1.SmtpStage_SMTP_STAGE_DATA, "DATA", "5.7.1", 554, "5.7.1 spam"},
+		{"mismatched class", replyDialer{rcpt: "550 4.1.1 odd"}, controlv1.SmtpStage_SMTP_STAGE_RCPT, "RCPT", "", 550, "4.1.1 odd"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			j, fence, start, mime := setup(t)
@@ -489,7 +490,7 @@ func TestResultsCarryStageAndEnhancedCodeWithoutReplyText(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			result, err := w.Execute(ctx, fence, start, mime, func() bool { return true }, allowStart)
-			if err != nil || result.Outcome != controlv1.DeliveryOutcome_DELIVERY_OUTCOME_REJECTED || result.SmtpCode != tc.code || result.SmtpStage != tc.stage || result.SmtpEnhanced != tc.enhanced {
+			if err != nil || result.Outcome != controlv1.DeliveryOutcome_DELIVERY_OUTCOME_REJECTED || result.SmtpCode != tc.code || result.SmtpStage != tc.stage || result.SmtpEnhanced != tc.enhanced || result.SmtpText != tc.text {
 				t.Fatalf("result %+v %v", result, err)
 			}
 			items, err := j.List()
@@ -497,7 +498,7 @@ func TestResultsCarryStageAndEnhancedCodeWithoutReplyText(t *testing.T) {
 				t.Fatalf("journal %+v %v", items, err)
 			}
 			raw, _ := json.Marshal(items[0])
-			if strings.Contains(string(raw), "example.net") || strings.Contains(string(raw), "unknown user") {
+			if strings.Contains(string(raw), "example.net") || strings.Contains(string(raw), "unknown user") || strings.Contains(string(raw), tc.text) && tc.text != "" {
 				t.Fatalf("reply text retained: %s", raw)
 			}
 		})
@@ -508,13 +509,13 @@ func TestSetupRepliesAndAcceptanceCarryNoStage(t *testing.T) {
 	j, fence, start, mime := setup(t)
 	w := &Worker{Journal: j, Dialer: greetingRejectionDialer{}, HeloName: "smtp.sender.example", Sources: testSources, SourceHostnames: testHostnames}
 	result, err := w.Execute(context.Background(), fence, start, mime, func() bool { return true }, allowStart)
-	if err != nil || result.SmtpStage != controlv1.SmtpStage_SMTP_STAGE_UNSPECIFIED || result.SmtpEnhanced != "" {
-		t.Fatalf("route rejection carries a stage: %+v %v", result, err)
+	if err != nil || result.SmtpStage != controlv1.SmtpStage_SMTP_STAGE_UNSPECIFIED || result.SmtpEnhanced != "" || result.SmtpText == "" {
+		t.Fatalf("route rejection carries a stage or lacks its text: %+v %v", result, err)
 	}
 	j, fence, start, mime = setup(t)
 	w = &Worker{Journal: j, Dialer: replyDialer{}, HeloName: "smtp.sender.example", Sources: testSources, SourceHostnames: testHostnames}
 	result, err = w.Execute(context.Background(), fence, start, mime, func() bool { return true }, allowStart)
-	if err != nil || result.Outcome != controlv1.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED || result.SmtpStage != controlv1.SmtpStage_SMTP_STAGE_UNSPECIFIED || result.SmtpEnhanced != "" {
-		t.Fatalf("acceptance carries a stage: %+v %v", result, err)
+	if err != nil || result.Outcome != controlv1.DeliveryOutcome_DELIVERY_OUTCOME_ACCEPTED || result.SmtpStage != controlv1.SmtpStage_SMTP_STAGE_UNSPECIFIED || result.SmtpEnhanced != "" || result.SmtpText != "" {
+		t.Fatalf("acceptance carries a stage or text: %+v %v", result, err)
 	}
 }

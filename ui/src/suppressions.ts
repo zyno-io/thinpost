@@ -26,6 +26,13 @@ export function originLabel(origin: unknown): string {
     return typeof origin === 'string' && Object.hasOwn(ORIGIN_LABELS, origin) ? ORIGIN_LABELS[origin]! : 'Unknown';
 }
 
+/** When an automatic hard bounce expires; null for permanent entries and for absent or unparseable values (never echoed). */
+export function expiryOf(row: unknown): string | null {
+    const value = row && typeof row === 'object' ? (row as { expires_at?: unknown }).expires_at : undefined;
+    if (typeof value !== 'string' || !value || value.length > 64) return null;
+    return Number.isNaN(new Date(value).getTime()) ? null : value;
+}
+
 export interface SuppressionQuery {
     q: string;
     field: 'address' | 'domain';

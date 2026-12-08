@@ -229,7 +229,7 @@ func TestRejectsInternationalAddressWithoutSMTPUTF8(t *testing.T) {
 	<-done
 }
 
-func TestReplyErrorsNeverRetainReplyText(t *testing.T) {
+func TestReplyErrorTextStaysOutOfErrorStrings(t *testing.T) {
 	client, server := net.Pipe()
 	go func() {
 		defer server.Close()
@@ -251,5 +251,15 @@ func TestReplyErrorsNeverRetainReplyText(t *testing.T) {
 	}
 	if err.Error() != "SMTP RCPT TO rejected (550)" {
 		t.Fatalf("reply text leaked: %q", err.Error())
+	}
+	if reply.Text() != "5.1.1 <victim@example.com> no such user" {
+		t.Fatalf("Text() = %q", reply.Text())
+	}
+	for _, verb := range []string{"%v", "%+v", "%#v", "%s", "%q"} {
+		for _, shown := range []string{fmt.Sprintf(verb, err), fmt.Sprintf(verb, reply), fmt.Sprintf(verb, *reply)} {
+			if strings.Contains(shown, "victim") || strings.Contains(shown, "no such user") {
+				t.Fatalf("%s leaked reply text: %q", verb, shown)
+			}
+		}
 	}
 }

@@ -13,7 +13,7 @@ Subjects, recipient and sender addresses and search terms never go to stdout, st
 
 Rules the code follows:
 
-- **SMTP errors** carry the stage and the reply code only. The remote reply text is discarded because it usually echoes the recipient.
+- **SMTP errors** carry the stage and the reply code only. The remote reply text is never logged, never put in an error string, an operation log line, a webhook or the Edge's attempt journal. A cleaned copy (printable ASCII, at most 256 characters, the per-delivery bounce token masked) is stored with the attempt in PostgreSQL and shown in the console and the app API, because it is how an operator learns why a recipient was refused.
 - **Sending IPs** appear by their HELO name, or as `primary`, `removed` or `other`, never as an address. The HELO name is an operator-owned name from the edge's configuration, the one domain the logs carry, and only a lowercase host name of at most 253 characters passes (anything shaped like an IP address becomes `other`). Recipient, sender and customer domains are never logged.
 - **Panics** log a route class and a stack, never the URL or the panic value. The bounce receiver replaces the SMTP library's default logger, which prints peer addresses.
 - **Search** uses `POST /api/v1/apps/{appId}/messages/search` with the term in a JSON body, so it never appears in an access log, a URL or a cursor. A query string on that route is rejected.
@@ -35,6 +35,7 @@ PostgreSQL can log bind values unless you configure it not to. Set `log_paramete
 | Signed message per recipient | Object store | Encrypted. HTTP mail: a complete signed message per recipient, so attachments are stored again in each. SMTP mail: a recipe holding that recipient's signed header block (including its own unsubscribe link when the app has one-click on) and, when the app tracks the message, that recipient's own rewritten HTML part(s) with their tracking links; everything else in the body, attachments included, is stored once, in the original. Deliveries prepared before recipes existed keep complete objects |
 | Received bounces and inbound messages | Object store | Encrypted. Inbound objects live under the `inbound/` prefix |
 | Recipient addresses, sender domain, From address and name, subject | PostgreSQL, plaintext | Database access control. Enhanced Protection subjects are withheld from console reads |
+| Remote SMTP reply text for a failed attempt (`smtp_text`) | PostgreSQL, plaintext | Database access control. Cleaned and at most 256 characters, but otherwise as the remote server worded it: it can include recipient and sender addresses, the sending IP, remote host names and, for a reply to the message data, parts of the message. Shown in the console and the app API, for Enhanced Protection messages too, without an audit record. It is never logged and never in the Edge journal. Kept as long as the delivery history |
 | API keys | PostgreSQL | A digest only. The secret is shown once at creation |
 | SMTP credentials | PostgreSQL | A SHA-256 digest only. The password is shown once at creation. The credential ID (its username), name and last-used time are plaintext |
 | The From address a client sent over SMTP, when the app's policy replaced it (`original_from`) | PostgreSQL, plaintext | Database access control, like the other sender metadata. Shown in the console even for Enhanced Protection messages |
@@ -46,7 +47,7 @@ PostgreSQL can log bind values unless you configure it not to. Set `log_paramete
 | Bounce domains: the name an app chose, its check state and last result, and the name its CNAME resolved to | PostgreSQL, plaintext | Database access control. These are names the customer publishes in DNS. They are never written to logs, which carry only the app ID, the kind, the state and a fixed result code |
 | Tracking domains: the name an app chose, its check state, the DNS and HTTPS results, the name its DNS resolved to, and its certificate's expiry, including removed names that stay listed | PostgreSQL, plaintext | Database access control. These are names the customer publishes in DNS. They are never written to logs, which carry only the app ID, the kind, the state and a fixed result code |
 | `return_path_domain` on a delivery attempt: the custom bounce domain that attempt used (empty when the HELO name was used) | PostgreSQL, plaintext | Database access control. For support ("this attempt used `bounces.example.com`"). The domain is not in logs or webhooks, and a recipient's receiver sees it in the Return-Path of the message anyway |
-| Delivery and webhook history, suppressions | PostgreSQL | Contains IDs, states and codes. Suppression audit rows record the reason and origin but never the address |
+| Delivery and webhook history, suppressions | PostgreSQL | Contains IDs, states and codes, and the cleaned reply text above. Suppression audit rows record the reason and origin but never the address |
 | Edge journal | A volume on the Edge | Attempt metadata only, with no content |
 
 Because recipients and subjects are plaintext in PostgreSQL, **database backups and the WAL archive also hold them**. Apply your retention, encryption and deletion policy to backups as well.
@@ -81,7 +82,7 @@ Enhanced Protection (EP) is a per-message flag with two effects.
 - The subject is withheld in SQL for lists, detail and search, and reported as masked. A reveal needs a confirmation.
 - Revealing the subject, reading the body, downloading an attachment and viewing delivery headers each write an audit record. The record commits **before** any data is returned. It holds the actor, app, action and message or delivery IDs, never the subject.
 
-For messages that are not EP, content reads are not audited. Metadata reads, such as list, detail and search, are not audited for any message. Recipients, the From address and the sender domain are not masked even for EP messages. If you need an access trail for every read, front the API with your own audit logging.
+For messages that are not EP, content reads are not audited. Metadata reads, such as list, detail and search, are not audited for any message. Recipients, the From address, the sender domain and the remote server's reply text for a failed attempt are not masked even for EP messages. A reply to the message data can quote part of the content, and a receiver's configuration decides what it echoes. If you need an access trail for every read, front the API with your own audit logging.
 
 EP is a request-time choice by the sender. It limits who sees content in the console and how it travels. It does not change the Edge's ability to see the message in flight.
 

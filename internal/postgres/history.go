@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zyno-io/thinpost/internal/admin"
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 )
 
 type historyCursor struct {
@@ -250,11 +251,11 @@ func (r *Repository) GetMessage(ctx context.Context, actor, appID, messageID str
 	rows, err := tx.QueryContext(ctx, `SELECT d.id,d.recipient_index,d.state,
 		(SELECT count(*) FROM delivery_attempts a WHERE a.delivery_id=d.id AND a.outcome IS DISTINCT FROM 'recipient_policy_denied'),
 		CASE WHEN d.state='queued' THEN d.retry_after ELSE NULL END,
-		previous.outcome,previous.smtp_code,`+deliveryRecipientColumn+`,
+		previous.outcome,previous.smtp_code,previous.smtp_text,`+deliveryRecipientColumn+`,
 		track.delivery_id IS NOT NULL,COALESCE(links.opens,0),COALESCE(links.clicks,0),links.last_event_at,msg.shared_message_id
 		FROM deliveries d JOIN messages msg ON msg.id=d.message_id
 		`+deliveryRecipientJoin+`
-		LEFT JOIN LATERAL (SELECT a.outcome,a.smtp_code FROM delivery_attempts a
+		LEFT JOIN LATERAL (SELECT a.outcome,a.smtp_code,a.smtp_text FROM delivery_attempts a
 			WHERE a.delivery_id=d.id AND a.state='completed'
 			ORDER BY a.started_at DESC,a.id DESC LIMIT 1) previous ON true
 		LEFT JOIN tracking_objects track ON track.delivery_id=d.id
@@ -272,12 +273,12 @@ func (r *Repository) GetMessage(ctx context.Context, actor, appID, messageID str
 		var next sql.NullTime
 		var outcome sql.NullString
 		var code sql.NullInt64
-		var recipient, kind sql.NullString
+		var recipient, kind, text sql.NullString
 		var tracked bool
 		var opens, clicks int
 		var lastEvent sql.NullTime
 		var shared bool
-		if err = rows.Scan(&item.ID, &item.RecipientIndex, &item.State, &item.RetryAttempts, &next, &outcome, &code, &recipient, &kind, &tracked, &opens, &clicks, &lastEvent, &shared); err != nil {
+		if err = rows.Scan(&item.ID, &item.RecipientIndex, &item.State, &item.RetryAttempts, &next, &outcome, &code, &text, &recipient, &kind, &tracked, &opens, &clicks, &lastEvent, &shared); err != nil {
 			rows.Close()
 			return admin.MessageDetail{}, err
 		}
@@ -290,6 +291,11 @@ func (r *Repository) GetMessage(ctx context.Context, actor, appID, messageID str
 		if code.Valid {
 			value := int(code.Int64)
 			item.LastSMTPCode = &value
+			// Shown only with a reply code and only if it still passes the
+			// column CHECK's mirror.
+			if text.Valid && value >= 400 && value <= 599 && smtpreply.Valid(text.String) {
+				item.LastSMTPText = &text.String
+			}
 		}
 		if recipient.Valid {
 			item.Recipient = &recipient.String

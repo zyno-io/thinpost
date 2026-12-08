@@ -43,6 +43,10 @@ type Suppression struct {
 	Origin          string    `json:"origin"`
 	CreatedAt       time.Time `json:"created_at"`
 	SourceMessageID string    `json:"source_message_id,omitempty"`
+	// ExpiresAt is set only on an automatic hard bounce that lapses (5.2.1, 5.1.6
+	// and a bare 550 last 30 days from the latest bounce). Absent means the entry
+	// never expires. An expired entry is not returned at all.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
 type SuppressionPage struct {
@@ -60,7 +64,8 @@ type SuppressionQuery struct {
 }
 
 // SuppressionResult reports one added address: "added", or "exists" when the
-// address was already suppressed (the first reason wins).
+// address was already suppressed (the first reason wins). A manual add over an
+// active expiring hard bounce makes it permanent and reports "added".
 type SuppressionResult struct {
 	Address     string      `json:"address"`
 	Status      string      `json:"status"`

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -88,11 +89,11 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 	result := func(s sent, outcome string, code int, stage, enhanced string) delivery.Result {
 		return delivery.Result{AttemptID: s.attempt, DeliveryID: s.delivery, WorkerID: "worker", JournalID: journalID, Epoch: 1, Outcome: outcome, SMTPCode: code, SMTPStage: stage, SMTPEnhanced: enhanced}
 	}
-	type entry struct{ reason, origin, source, address string }
+	type entry struct{ reason, origin, source, address, id string }
 	lookup := func(appID, lower string) (entry, bool) {
 		var e entry
 		var source sql.NullString
-		err := owner.QueryRow(`SELECT reason,origin,source_message_id,address FROM suppressions WHERE app_id=$1 AND address_lower=$2`, appID, lower).Scan(&e.reason, &e.origin, &source, &e.address)
+		err := owner.QueryRow(`SELECT reason,origin,source_message_id,address,id FROM suppressions WHERE app_id=$1 AND address_lower=$2`, appID, lower).Scan(&e.reason, &e.origin, &source, &e.address, &e.id)
 		if err == sql.ErrNoRows {
 			return e, false
 		}
@@ -102,6 +103,16 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 		e.source = source.String
 		return e, true
 	}
+	// expiry returns the entry's remaining life, or ok false when it never expires.
+	expiry := func(appID, lower string) (remaining time.Duration, ok bool) {
+		t.Helper()
+		var seconds sql.NullFloat64
+		if err := owner.QueryRow(`SELECT extract(epoch FROM expires_at-clock_timestamp()) FROM suppressions WHERE app_id=$1 AND address_lower=$2`, appID, lower).Scan(&seconds); err != nil {
+			t.Fatal(err)
+		}
+		return time.Duration(seconds.Float64 * float64(time.Second)), seconds.Valid
+	}
+	nearThirtyDays := func(d time.Duration) bool { return d > 30*24*time.Hour-time.Hour && d <= 30*24*time.Hour }
 	var state string
 	deliveryState := func(s sent) string {
 		t.Helper()
@@ -111,8 +122,8 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 		return state
 	}
 
-	t.Run("RCPT 5.1.1 and 5.1.10 suppress", func(t *testing.T) {
-		for i, enhanced := range []string{"5.1.1", "5.1.10"} {
+	t.Run("RCPT 5.1.1, 5.1.3 and 5.1.10 suppress permanently", func(t *testing.T) {
+		for i, enhanced := range []string{"5.1.1", "5.1.10", "5.1.3"} {
 			address := fmt.Sprintf("Gone%d@Example.COM", i)
 			s := send(app, address)
 			committed, err := repo.CommitDeliveryResultIdentified(ctx, result(s, "rejected", 550, "RCPT", enhanced))
@@ -125,6 +136,9 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 			}
 			if deliveryState(s) != "failed" {
 				t.Fatal("delivery state", state)
+			}
+			if _, expires := expiry(app, strings.ToLower(address)); expires {
+				t.Fatal(enhanced, "entry expires")
 			}
 			var stage, recorded sql.NullString
 			if err = owner.QueryRow(`SELECT smtp_stage,smtp_enhanced FROM delivery_attempts WHERE id=$1`, s.attempt).Scan(&stage, &recorded); err != nil || stage.String != "RCPT" || recorded.String != enhanced {
@@ -149,10 +163,21 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 			{"MAIL stage", "rejected", 550, "MAIL", "5.1.1", "failed"},
 			{"DATA stage", "rejected", 550, "DATA", "5.1.1", "failed"},
 			{"no stage", "rejected", 550, "", "5.1.1", "failed"},
-			{"no enhanced code", "rejected", 550, "RCPT", "", "failed"},
+			{"bare 550 without text", "rejected", 550, "RCPT", "", "failed"},
 			{"other enhanced code", "rejected", 550, "RCPT", "5.5.0", "failed"},
+			{"5.1.0 generic", "rejected", 550, "RCPT", "5.1.0", "failed"},
 			{"5.1.2 bad domain", "rejected", 550, "RCPT", "5.1.2", "failed"},
-			{"5.2.1 mailbox disabled", "rejected", 550, "RCPT", "5.2.1", "failed"},
+			{"5.1.4", "rejected", 550, "RCPT", "5.1.4", "failed"},
+			{"5.1.7 sender", "rejected", 550, "RCPT", "5.1.7", "failed"},
+			{"5.1.8 sender", "rejected", 550, "RCPT", "5.1.8", "failed"},
+			{"5.1.11", "rejected", 550, "RCPT", "5.1.11", "failed"},
+			{"5.2.2 mailbox full", "rejected", 552, "RCPT", "5.2.2", "failed"},
+			{"5.7.1 at RCPT", "rejected", 550, "RCPT", "5.7.1", "failed"},
+			{"bare 551", "rejected", 551, "RCPT", "", "failed"},
+			{"bare 553", "rejected", 553, "RCPT", "", "failed"},
+			{"bare 554", "rejected", 554, "RCPT", "", "failed"},
+			{"bare 550 at MAIL", "rejected", 550, "MAIL", "", "failed"},
+			{"bare 550 at DATA", "rejected", 550, "DATA", "", "failed"},
 			{"4xx with 5.1.1", "rejected", 450, "RCPT", "5.1.1", "queued"},
 			{"route rejected", "route_rejected", 550, "RCPT", "5.1.1", "queued"},
 		} {
@@ -208,6 +233,115 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 		})
 	})
 
+	t.Run("expiring tier suppresses for 30 days", func(t *testing.T) {
+		for i, tc := range []struct {
+			enhanced, text string
+		}{{"5.2.1", ""}, {"5.1.6", ""}, {"", "No such user here"}, {"5.2.1", "mailbox disabled"}} {
+			address := fmt.Sprintf("Soft%d@Example.COM", i)
+			s := send(app, address)
+			r := result(s, "rejected", 550, "RCPT", tc.enhanced)
+			r.SMTPText = tc.text
+			if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+				t.Fatal(tc, err)
+			}
+			got, ok := lookup(app, strings.ToLower(address))
+			if !ok || got.reason != "hard_bounce" || got.origin != "recipient" || got.source != s.message {
+				t.Fatalf("%+v: %+v %v", tc, got, ok)
+			}
+			if remaining, expires := expiry(app, strings.ToLower(address)); !expires || !nearThirtyDays(remaining) {
+				t.Fatalf("%+v: expires in %v (%v)", tc, remaining, expires)
+			}
+		}
+	})
+
+	t.Run("bare 550 policy text does not suppress", func(t *testing.T) {
+		for i, text := range []string{"Sender verify failed", "Relay not permitted", "Blocked by policy", "Listed in a blocklist", "5.7.1 spam", "Rate limited", "SPF check failed"} {
+			address := fmt.Sprintf("policy%d@example.net", i)
+			s := send(app, address)
+			r := result(s, "rejected", 550, "RCPT", "")
+			r.SMTPText = text
+			if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := lookup(app, address); ok {
+				t.Fatalf("%q suppressed: %+v", text, got)
+			}
+		}
+	})
+
+	t.Run("reply text is stored after control-side cleanup", func(t *testing.T) {
+		stored := func(s sent) (text sql.NullString) {
+			t.Helper()
+			if err := owner.QueryRow(`SELECT smtp_text FROM delivery_attempts WHERE id=$1`, s.attempt).Scan(&text); err != nil {
+				t.Fatal(err)
+			}
+			return text
+		}
+		s := send(app, "text1@example.net")
+		r := result(s, "rejected", 450, "RCPT", "")
+		r.SMTPText = "a\tb  \u00e9\n5.7.1 c"
+		if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(s); got.String != "a b ? 5.7.1 c" {
+			t.Fatalf("stored %+v", got)
+		}
+		// Text that cleans to nothing is dropped and never fails the result.
+		s = send(app, "text2@example.net")
+		r = result(s, "rejected", 450, "RCPT", "")
+		r.SMTPText = " \t\x00 "
+		if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(s); got.Valid {
+			t.Fatalf("stored %+v", got)
+		}
+		// An accepted result and a setup (code 0) result have no text.
+		s = send(app, "text3@example.net")
+		r = result(s, "accepted", 250, "", "")
+		r.SMTPText = "2.0.0 queued"
+		if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(s); got.Valid {
+			t.Fatalf("accepted attempt stored %+v", got)
+		}
+		s = send(app, "text4@example.net")
+		r = result(s, "uncertain", 0, "", "")
+		r.SMTPText = "never"
+		if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(s); got.Valid {
+			t.Fatalf("code 0 attempt stored %+v", got)
+		}
+		// A replay without text keeps the original text and reports Replayed.
+		s = send(app, "text5@example.net")
+		r = result(s, "rejected", 450, "RCPT", "")
+		r.SMTPText = "4.2.2 mailbox full"
+		if err := repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		r.SMTPText = ""
+		committed, err := repo.CommitDeliveryResultIdentified(ctx, r)
+		if err != nil || !committed.Replayed {
+			t.Fatal("replay", committed, err)
+		}
+		if got := stored(s); got.String != "4.2.2 mailbox full" {
+			t.Fatalf("replay changed the text: %+v", got)
+		}
+		// A control-side oversize text is cleaned down to the limit.
+		s = send(app, "text6@example.net")
+		r = result(s, "rejected", 450, "RCPT", "")
+		r.SMTPText = strings.Repeat("word ", 100)
+		if err = repo.CommitDeliveryResult(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+		if got := stored(s); !got.Valid || len(got.String) > 256 || !strings.HasSuffix(got.String, "...") {
+			t.Fatalf("stored %+v", got)
+		}
+	})
+
 	t.Run("precedence over existing entries", func(t *testing.T) {
 		for _, tc := range []struct {
 			name, reason, origin   string
@@ -245,6 +379,126 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 					t.Fatal("address rewritten")
 				}
 			})
+		}
+	})
+
+	t.Run("expiry precedence", func(t *testing.T) {
+		const live = "now()+interval '5 days'"
+		for _, tc := range []struct {
+			name, reason, origin, expires string
+			enhanced                      string
+			wantReason                    string
+			sameRow                       bool
+			wantExpiry                    string // "none", "30d", "kept" or "60d"
+		}{
+			{"expiring leaves manual", "manual", "console", "", "5.2.1", "manual", true, "none"},
+			{"expiring leaves a permanent bounce", "hard_bounce", "recipient", "", "5.2.1", "hard_bounce", true, "none"},
+			{"expiring leaves spam_complaint", "spam_complaint", "recipient", "", "5.2.1", "spam_complaint", true, "none"},
+			{"expiring leaves unsubscribe", "unsubscribe", "recipient", "", "5.2.1", "unsubscribe", true, "none"},
+			{"expiring refreshes expiring", "hard_bounce", "recipient", live, "5.2.1", "hard_bounce", true, "30d"},
+			{"expiring never shortens", "hard_bounce", "recipient", "now()+interval '60 days'", "5.2.1", "hard_bounce", true, "60d"},
+			{"expired is replaced by expiring", "hard_bounce", "recipient", "now()-interval '1 day'", "5.2.1", "hard_bounce", false, "30d"},
+			{"permanent replaces expiring", "hard_bounce", "recipient", live, "5.1.1", "hard_bounce", true, "none"},
+			{"permanent replaces expired", "hard_bounce", "recipient", "now()-interval '1 day'", "5.1.1", "hard_bounce", false, "none"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				address := fmt.Sprintf("ex%d@example.org", counter)
+				existing := id()
+				expires := "NULL"
+				if tc.expires != "" {
+					expires = tc.expires
+				}
+				exec(`INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,created_at,expires_at) VALUES ($1,$2,$3,$3,'example.org',$4,$5,now()-interval '40 days',`+expires+`)`, existing, app, address, tc.reason, tc.origin)
+				s := send(app, address)
+				if err := repo.CommitDeliveryResult(ctx, result(s, "rejected", 550, "RCPT", tc.enhanced)); err != nil {
+					t.Fatal(err)
+				}
+				got, _ := lookup(app, address)
+				if got.reason != tc.wantReason || (got.id == existing) != tc.sameRow {
+					t.Fatalf("%+v", got)
+				}
+				var createdRecently bool
+				if err := owner.QueryRow(`SELECT created_at>now()-interval '1 day' FROM suppressions WHERE id=$1`, got.id).Scan(&createdRecently); err != nil || createdRecently == tc.sameRow {
+					t.Fatal("created_at", createdRecently, err)
+				}
+				remaining, has := expiry(app, address)
+				switch tc.wantExpiry {
+				case "none":
+					if has {
+						t.Fatal("expires", remaining)
+					}
+				case "30d":
+					if !has || !nearThirtyDays(remaining) {
+						t.Fatal("expiry", remaining, has)
+					}
+				case "60d":
+					if !has || remaining < 59*24*time.Hour || remaining > 60*24*time.Hour {
+						t.Fatal("expiry shortened or moved", remaining, has)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("complaints and unsubscribes replace an expiring bounce", func(t *testing.T) {
+		for _, tc := range []struct{ name, reason, expires string }{
+			{"unsubscribe over expiring", "unsubscribe", "now()+interval '5 days'"},
+			{"complaint over expiring", "spam_complaint", "now()+interval '5 days'"},
+			{"unsubscribe over expired", "unsubscribe", "now()-interval '1 day'"},
+			{"complaint over expired", "spam_complaint", "now()-interval '1 day'"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				address := fmt.Sprintf("fb%d@example.org", counter)
+				existing := id()
+				exec(`INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,created_at,expires_at) VALUES ($1,$2,$3,$3,'example.org','hard_bounce','recipient',now()-interval '40 days',`+tc.expires+`)`, existing, app, address)
+				s := send(app, address)
+				tx, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = upsertRecipientSuppression(ctx, tx, s.delivery, tc.reason); err != nil {
+					t.Fatal(err)
+				}
+				if err = tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				got, _ := lookup(app, address)
+				if got.reason != tc.reason || got.source != s.message {
+					t.Fatalf("%+v", got)
+				}
+				if _, has := expiry(app, address); has {
+					t.Fatal("a complaint or unsubscribe expires")
+				}
+			})
+		}
+	})
+
+	t.Run("expired entries count as absent", func(t *testing.T) {
+		address := "expired@example.org"
+		exec(`INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,created_at,expires_at) VALUES ($1,$2,$3,$3,'example.org','hard_bounce','recipient',now()-interval '40 days',now()-interval '10 days')`, id(), app, address)
+		lease, err := repo.AcquireControllerLease(ctx, "worker3", "controller", time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, d := id(), id()
+		exec(`INSERT INTO messages(id,app_id,object_key,enhanced_protection,state) VALUES ($1,$2,$3,false,'prepared')`, m, app, "source-"+m)
+		exec(`INSERT INTO deliveries(id,message_id,recipient_index,final_object_key,retry_after) VALUES ($1,$2,0,$3,now()-interval '1 hour')`, d, m, "signed-"+d)
+		exec(`INSERT INTO message_recipients(message_id,app_id,recipient_index,address,address_lower,domain_lower,domain_rev,kind) VALUES ($1,$2,0,$3,$3,'example.org','gro.elpmaxe.','to')`, m, app, address)
+		claim, err := repo.ClaimDelivery(ctx, lease, id(), claimCaps())
+		if err != nil || claim.DeliveryID != d {
+			t.Fatal("an expired entry blocked a claim", claim, err)
+		}
+		// The same row, still active, does block.
+		exec(`UPDATE suppressions SET expires_at=now()+interval '1 day' WHERE app_id=$1 AND address_lower=$2`, app, address)
+		exec(`UPDATE delivery_attempts SET state='completed',outcome='uncertain',smtp_code=0,finished_at=now() WHERE delivery_id=$1`, d)
+		exec(`UPDATE deliveries SET state='queued',current_attempt_id=NULL,retry_after=now()-interval '1 hour' WHERE id=$1`, d)
+		if _, err = repo.ClaimDelivery(ctx, lease, id(), claimCaps()); !errors.Is(err, delivery.ErrNoWork) {
+			t.Fatal("an active expiring entry did not block the claim", err)
+		}
+		var dState string
+		var suppressed int
+		if err = owner.QueryRow(`SELECT d.state,(SELECT count(*) FROM delivery_attempts a WHERE a.delivery_id=d.id AND a.outcome='suppressed') FROM deliveries d WHERE d.id=$1`, d).Scan(&dState, &suppressed); err != nil || dState != "failed" || suppressed != 1 {
+			t.Fatal("suppressed delivery", dState, suppressed, err)
 		}
 	})
 
@@ -286,7 +540,7 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 	})
 
 	t.Run("runtime role may update only the precedence columns", func(t *testing.T) {
-		if _, err := db.ExecContext(ctx, `UPDATE suppressions SET reason='manual',origin='console',source_message_id=NULL WHERE false`); err != nil {
+		if _, err := db.ExecContext(ctx, `UPDATE suppressions SET reason='manual',origin='console',source_message_id=NULL,expires_at=NULL WHERE false`); err != nil {
 			t.Fatal("precedence columns", err)
 		}
 		for _, column := range []string{"address='x@example.com'", "address_lower='x@example.com'", "domain_lower='x.example'", "app_id='x'", "created_at=now()"} {

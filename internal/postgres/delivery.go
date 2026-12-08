@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"errors"
+	"regexp"
 	"time"
 
 	"github.com/zyno-io/thinpost/internal/delivery"
 	"github.com/zyno-io/thinpost/internal/journal"
 	"github.com/zyno-io/thinpost/internal/oplog"
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 )
 
 // ClaimDelivery records an attempt before it can be sent to an edge worker.
@@ -90,7 +92,7 @@ func (r *Repository) claimDeliveryOnce(ctx context.Context, lease ControllerLeas
 		EXISTS (SELECT 1 FROM tracking_objects t WHERE t.delivery_id=d.id AND (t.object_key IS NULL OR t.revoked_at IS NOT NULL OR (t.expires_at IS NOT NULL AND (t.post_send_validity_seconds IS NULL OR t.expires_at-t.post_send_validity_seconds*interval '1 second'<=clock_timestamp()+$1*interval '1 millisecond')))),
 		(SELECT expires_at-post_send_validity_seconds*interval '1 second' FROM tracking_objects t WHERE t.delivery_id=d.id),
 		(SELECT min(a.started_at) FROM delivery_attempts a WHERE a.delivery_id=d.id AND a.outcome IS DISTINCT FROM 'recipient_policy_denied'),clock_timestamp(),
-		(SELECT s.reason FROM message_recipients r JOIN suppressions s ON s.app_id=r.app_id AND s.address_lower=r.address_lower
+		(SELECT s.reason FROM message_recipients r JOIN suppressions s ON s.app_id=r.app_id AND s.address_lower=r.address_lower AND (s.expires_at IS NULL OR s.expires_at>clock_timestamp())
 			WHERE r.message_id=d.message_id AND r.recipient_index=d.recipient_index),
 		host(ip.address),COALESCE(m.sender_domain,''),d.prepared_format
 		FROM deliveries d JOIN messages m ON m.id=d.message_id JOIN apps app ON app.id=m.app_id
@@ -377,22 +379,30 @@ func applyDeliveryResultTx(ctx context.Context, tx *sql.Tx, result delivery.Resu
 			return err
 		}
 	}
-	// The stage and enhanced code are recorded only with an SMTP reply, and
-	// only values that mirror the column CHECKs are written.
-	var smtpStage, smtpEnhanced any
+	// The stage, enhanced code and reply text are recorded only with an SMTP
+	// reply, and only values that mirror the column CHECKs are written. The
+	// text is cleaned again here: control never stores what an Edge sent as is.
+	var smtpStage, smtpEnhanced, smtpText any
+	var stage, enhanced, text string
 	if result.SMTPCode >= 400 && result.SMTPCode <= 599 {
 		if result.SMTPStage == "MAIL" || result.SMTPStage == "RCPT" || result.SMTPStage == "DATA" {
-			smtpStage = result.SMTPStage
+			stage = result.SMTPStage
+			smtpStage = stage
 		}
 		if journal.ValidEnhanced(result.SMTPEnhanced) {
-			smtpEnhanced = result.SMTPEnhanced
+			enhanced = result.SMTPEnhanced
+			smtpEnhanced = enhanced
+		}
+		if t := smtpreply.Reduce(result.SMTPText); smtpreply.Valid(t) {
+			text = t
+			smtpText = t
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE delivery_attempts SET state='completed',outcome=$2,smtp_code=$3,smtp_stage=$4,smtp_enhanced=$5,finished_at=clock_timestamp() WHERE id=$1`, result.AttemptID, result.Outcome, result.SMTPCode, smtpStage, smtpEnhanced); err != nil {
-		return err
+	if _, err = tx.ExecContext(ctx, `UPDATE delivery_attempts SET state='completed',outcome=$2,smtp_code=$3,smtp_stage=$4,smtp_enhanced=$5,smtp_text=$6,finished_at=clock_timestamp() WHERE id=$1`, result.AttemptID, result.Outcome, result.SMTPCode, smtpStage, smtpEnhanced, smtpText); err != nil {
+		return opaqueDBError("record delivery attempt result failed", err)
 	}
-	if hardBounceSuppression(result) {
-		if err = addHardBounceSuppression(ctx, tx, result.DeliveryID); err != nil {
+	if suppress, expiring := hardBounceSuppression(result.Outcome, result.SMTPCode, stage, enhanced, text); suppress {
+		if err = addHardBounceSuppression(ctx, tx, result.DeliveryID, expiring); err != nil {
 			return err
 		}
 	}
@@ -412,48 +422,118 @@ func applyDeliveryResultTx(ctx context.Context, tx *sql.Tx, result delivery.Resu
 	return nil
 }
 
+// hardBounceExpiry is how long an expiring hard-bounce suppression lasts, from
+// the last bounce. It is applied in SQL so the database clock decides.
+const hardBounceExpiry = "30 days"
+
+// hardBounceCodes maps the RCPT TO enhanced statuses that suppress to whether
+// the entry expires. 5.1.1 (bad destination mailbox), 5.1.3 (bad address
+// syntax) and 5.1.10 (RFC 7505 recipient null MX, used for "recipient not
+// found") are permanent. 5.2.1 (mailbox disabled) and 5.1.6 (mailbox moved, no
+// forwarding address) are sometimes recoverable, so they expire. Excluded: 5.1.0
+// (generic, often sender-side), 5.1.2 (domain-level, often transient DNS),
+// 5.1.4, 5.1.5, 5.1.7, 5.1.8, 5.1.9, 5.1.11 (sender-side or informational),
+// every other 5.1.x (the list is an allowlist, so codes registered later never
+// suppress), 5.2.2 (mailbox full) and all 5.7.x.
+var hardBounceCodes = map[string]bool{"5.1.1": false, "5.1.3": false, "5.1.10": false, "5.2.1": true, "5.1.6": true}
+
+// bareRejectionPolicyWords marks reply text that describes a policy or
+// reputation block rather than a missing mailbox (Exim's bare 550 "Sender
+// verify failed" concerns our own bounce address, for example).
+var bareRejectionPolicyWords = regexp.MustCompile(`(?i)(?:\b(?:sender|relay\w*|prohibit\w*|polic\w*|black ?list\w*|block ?list\w*|block\w*|listed|spam\w*|reputation|rbl|dnsbl|dmarc|spf|dkim|rate|limit\w*|den(?:y|ied)|refused|e?helo|ptr|rdns|reverse|dynamic|not allowed|not permitted)\b|\w*auth\w*|\w*verif\w*)`)
+
+// misplacedEnhancedCode finds an enhanced status code anywhere in the text, for
+// a server that does not put it first ("550 Message rejected (5.7.1)"). The
+// bounds keep an address such as 10.5.1.1 from matching.
+var misplacedEnhancedCode = regexp.MustCompile(`(?:^|[^0-9.])([245]\.\d{1,3}\.\d{1,3})(?:$|[^0-9.])`)
+
 // hardBounceSuppression reports whether a result is a permanent rejection of
-// the recipient itself: an RCPT TO reply of 5xx whose enhanced status is 5.1.1
-// (bad destination mailbox) or 5.1.10 (recipient not found). A rejection at
-// MAIL FROM or DATA describes the sender, IP or content and must never
-// suppress a recipient; neither does a missing or other enhanced code. Only
-// an SMTP-permitted attempt can carry a code, so this cannot fire for the
-// local null_mx/domain_not_found/policy outcomes or bounce receipts.
-func hardBounceSuppression(result delivery.Result) bool {
-	return result.Outcome == "rejected" && result.SMTPStage == "RCPT" && result.SMTPCode >= 500 && result.SMTPCode <= 599 &&
-		(result.SMTPEnhanced == "5.1.1" || result.SMTPEnhanced == "5.1.10")
+// the recipient itself, and whether the resulting entry expires: an RCPT TO
+// reply of 5xx whose enhanced status is in hardBounceCodes, or a bare 550 (no
+// enhanced status) whose cleaned text is present and passes the policy-word
+// guard. A bare reply whose text carries an enhanced code elsewhere is judged
+// by that code alone, and only a 5.x.x code in hardBounceCodes counts. A rejection at MAIL FROM or DATA describes the sender, IP or content
+// and never suppresses a recipient; neither does any other code. stage and
+// enhanced are the normalized values written to the row. The text is read only
+// for the bare-550 guard and can only prevent a suppression. Only an
+// SMTP-permitted attempt can carry a code, so this cannot fire for the local
+// null_mx/domain_not_found/policy outcomes or bounce receipts.
+func hardBounceSuppression(outcome string, code int, stage, enhanced, text string) (suppress, expiring bool) {
+	if outcome != "rejected" || stage != "RCPT" || code < 500 || code > 599 {
+		return false, false
+	}
+	if enhanced == "" {
+		if code != 550 || text == "" || !smtpreply.Valid(text) {
+			return false, false
+		}
+		if m := misplacedEnhancedCode.FindStringSubmatch(text); m != nil {
+			enhanced = m[1]
+		} else if bareRejectionPolicyWords.MatchString(text) {
+			return false, false
+		} else {
+			return true, true
+		}
+	}
+	expiring, ok := hardBounceCodes[enhanced]
+	return ok, expiring
 }
 
 // addHardBounceSuppression records the delivery's recipient as a recipient-
-// originated hard bounce, in the result transaction. A recipient-originated
-// entry outranks a manual one, which it replaces; every other existing entry
-// (hard_bounce, spam_complaint, unsubscribe) wins. ON CONFLICT keeps a unique
-// violation's DETAIL, which would quote the address, from ever firing, and no
-// error here carries the database's text.
-func addHardBounceSuppression(ctx context.Context, tx *sql.Tx, deliveryID string) error {
+// originated hard bounce, in the result transaction. expiring entries last
+// hardBounceExpiry from now. An entry that has expired is first deleted, so it
+// is replaced entirely (a fresh ID and created_at). Against a live entry:
+// a permanent bounce replaces a manual entry (as does nothing else) and an
+// expiring bounce; an expiring bounce refreshes an expiring one, never
+// shortening it, and never replaces or downgrades a manual, permanent,
+// spam_complaint or unsubscribe entry; every other existing entry wins. ON
+// CONFLICT keeps a unique violation's DETAIL, which would quote the address,
+// from ever firing, and no error here carries the database's text.
+func addHardBounceSuppression(ctx context.Context, tx *sql.Tx, deliveryID string, expiring bool) error {
 	id, err := newOpaqueID()
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,source_message_id)
-		SELECT $1,m.app_id,r.address,r.address_lower,r.domain_lower,'hard_bounce','recipient',m.id
+	if err = deleteExpiredRecipientSuppression(ctx, tx, deliveryID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin,source_message_id,expires_at)
+		SELECT $1,m.app_id,r.address,r.address_lower,r.domain_lower,'hard_bounce','recipient',m.id,CASE WHEN $3 THEN clock_timestamp()+interval '`+hardBounceExpiry+`' END
 		FROM deliveries d JOIN messages m ON m.id=d.message_id
 		JOIN message_recipients r ON r.message_id=d.message_id AND r.recipient_index=d.recipient_index
 		WHERE d.id=$2 AND m.id ~ '^[0-9a-f]{32}$'
 		ON CONFLICT (app_id,address_lower) DO UPDATE
-		SET reason=EXCLUDED.reason,origin=EXCLUDED.origin,source_message_id=EXCLUDED.source_message_id
-		WHERE suppressions.reason='manual'`, id, deliveryID)
+		SET reason=EXCLUDED.reason,origin=EXCLUDED.origin,source_message_id=EXCLUDED.source_message_id,
+		expires_at=CASE WHEN EXCLUDED.expires_at IS NULL THEN NULL ELSE GREATEST(suppressions.expires_at,EXCLUDED.expires_at) END
+		WHERE (suppressions.reason='manual' AND EXCLUDED.expires_at IS NULL) OR (suppressions.reason='hard_bounce' AND suppressions.expires_at IS NOT NULL)`, id, deliveryID, expiring)
 	if err != nil {
-		// Keep cancellation visible to the session; hide the driver text.
-		failed := errors.New("record hard bounce suppression failed")
-		for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
-			if errors.Is(err, cause) {
-				return errors.Join(failed, cause)
-			}
-		}
-		return failed
+		return opaqueDBError("record hard bounce suppression failed", err)
 	}
 	return nil
+}
+
+// deleteExpiredRecipientSuppression removes the delivery's recipient's entry if
+// it has expired, so the insert that follows replaces it entirely instead of
+// conflicting with a row that counts as absent.
+func deleteExpiredRecipientSuppression(ctx context.Context, tx *sql.Tx, deliveryID string) error {
+	_, err := tx.ExecContext(ctx, `DELETE FROM suppressions s USING deliveries d JOIN message_recipients r ON r.message_id=d.message_id AND r.recipient_index=d.recipient_index
+		JOIN messages m ON m.id=d.message_id
+		WHERE d.id=$1 AND s.app_id=m.app_id AND s.address_lower=r.address_lower AND s.expires_at<=clock_timestamp()`, deliveryID)
+	if err != nil {
+		return opaqueDBError("replace expired suppression failed", err)
+	}
+	return nil
+}
+
+// opaqueDBError hides the driver's text, which can quote a row, behind msg,
+// keeping cancellation visible to the session.
+func opaqueDBError(msg string, err error) error {
+	failed := errors.New(msg)
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return errors.Join(failed, cause)
+		}
+	}
+	return failed
 }
 
 // Serialize sibling completions on the parent. The second statement receives
