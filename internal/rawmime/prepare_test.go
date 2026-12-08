@@ -122,7 +122,7 @@ func TestPrepareKeepsOriginalFromBytesAndFolds(t *testing.T) {
 }
 
 func TestPrepareRewritesFromAndDropsExtras(t *testing.T) {
-	raw := "From: A <a@example.org>\r\nSender: s@example.org\r\nFrom: second@example.org\r\nTo: b@example.net\r\nSubject: x\r\nDKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=k; h=subject; bh=AA; b=BB\r\nReturn-Path: <r@example.org>\r\nARC-Seal: i=1\r\nARC-Message-Signature: i=1\r\nARC-Authentication-Results: i=1\r\nAuthentication-Results: mx\r\nResent-Bcc: x@example.net\r\nX-Thinpost-Anything: 1\r\nX-Other: kept\r\n\r\nbody"
+	raw := "From: A <a@example.org>\r\nSender: s@example.org\r\nFrom: second@example.org\r\nTo: b@example.net\r\nSubject: x\r\nDKIM-Signature: v=1; a=rsa-sha256; d=example.org; s=k; h=subject; bh=AA; b=BB\r\nReturn-Path: <r@example.org>\r\nARC-Seal: i=1\r\nARC-Message-Signature: i=1\r\nARC-Authentication-Results: i=1\r\nAuthentication-Results: mx\r\nResent-Bcc: x@example.net\r\nReceived-SPF: pass\r\nDelivered-To: d@example.net\r\nErrors-To: e@example.org\r\nReturn-Receipt-To: r@example.org\r\nTLS-Required: No\r\nX-Thinpost-Anything: 1\r\nX-Other: kept\r\n\r\nbody"
 	s := mustScan(t, raw)
 	d, err := DecideFrom(s, "", Policy{Mode: FromAddress, Address: "noreply@example.net"}, verifiedSet("example.net"))
 	if err != nil {
@@ -154,6 +154,8 @@ func TestPrepareDKIMSignatureRefinedDrop(t *testing.T) {
 		{"covers only unchanged fields", sig("from:to:subject"), true},
 		{"names message-id", sig("from:to:message-id"), false},
 		{"names received", sig("from:received"), false},
+		{"names tls-required", sig("from:to:TLS-Required"), false},
+		{"names errors-to", sig("from:errors-to"), false},
 		{"names bcc folded", sig("from:to:\r\n b\r\n cc"), false},
 		{"names x-thinpost-", sig("from:X-Thinpost-Enhanced-Protection"), false},
 		{"names date but present", sig("from:date"), true},
@@ -592,7 +594,7 @@ func FuzzScanPrepare(f *testing.F) {
 		if strings.ToLower(again.From.Address[strings.LastIndexByte(again.From.Address, '@')+1:]) != d.Domain {
 			t.Fatal("effective domain changed")
 		}
-		for _, name := range []string{"Bcc", "Resent-Bcc", "Received", "Return-Path", "Authentication-Results"} {
+		for _, name := range []string{"Bcc", "Resent-Bcc", "Received", "Received-SPF", "Return-Path", "Authentication-Results", "Delivered-To", "Errors-To", "Return-Receipt-To", "TLS-Required"} {
 			for pos := 0; pos < again.HeaderEnd; {
 				f, _, _ := nextField(out[:again.HeaderEnd], pos)
 				if nameIs(out, f, name) {

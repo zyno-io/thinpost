@@ -211,6 +211,10 @@ Schema 54 adds a nullable `delivery_attempts.smtp_text` and a nullable `suppress
 
 The HTTP send routes now accept any header that is not reserved, instead of five named ones (see [custom headers](/reference/compatibility/#custom-headers)); a SendGrid personalization can also carry `headers`. There is no schema change. A message accepted with custom headers can't be read by a control replica without the release, which refuses it rather than sending it without them. While old and new replicas run together, such a message can be delayed: preparation is retried within minutes, but a delivery attempt that reaches an old replica is retried after the SMTP retry delay (30 minutes by default) and uses up one attempt, an unsubscribe forward that an old replica claims fails for good, and a console read of the message fails on an old replica. An old replica also answers 400 to a request that carries such headers, so a Resend retry with the same idempotency key that lands on one is refused. Finish the rollout promptly, and do not roll back past this release once apps send them.
 
+## SMTP routing headers removed
+
+SMTP mail prepared by an upgraded control replica no longer carries a client's `Received-SPF`, `Delivered-To`, `Errors-To`, `Return-Receipt-To` or `TLS-Required` field (see [What Thinpost changes in your message](/guide/smtp#what-thinpost-changes-in-your-message)). There is no schema change. A message prepared before the upgrade, or by an older replica during it, keeps them. A client DKIM signature that covers one of them is dropped, as for the other removed fields.
+
 ## Upgrading the edge
 
 The edge release is independent. Its Deployment uses `Recreate`, so an upgrade stops the old pod and starts a new one, and sending pauses briefly. Bounce senders retry. The control plane reconnects and the edge replays any results it has not had acknowledged.
