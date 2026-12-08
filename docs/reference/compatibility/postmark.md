@@ -36,7 +36,7 @@ Everything else is 404. In particular there is no `/email/withTemplate`, `/email
 | `TrackOpens` | Boolean. |
 | `TrackLinks` | `None` or `HtmlOnly`. |
 | `Attachments` | Array, see below. |
-| `Headers` | Array of `{Name, Value}`, at most five entries, restricted to the [accepted headers](/reference/compatibility/#custom-headers). |
+| `Headers` | Array of `{Name, Value}`, at most 50 entries after dropped ones (at most 100 in all), any header that is not [reserved](/reference/compatibility/#custom-headers). `Message-ID`, `MIME-Version`, `Date`, `Content-Type` and `Content-Transfer-Encoding` entries are dropped. A null `Name` or `Value` is 400. |
 
 Any other field is rejected with 400. That includes `Tag`, `Metadata`, `MessageStream`, `TemplateId`, `TemplateModel`, and `InlineCss`. Because `MessageStream` is not accepted, a message cannot name a stream.
 
@@ -162,6 +162,6 @@ Choose the Postmark format when you create a webhook endpoint and the IDs match 
 - No templates, tags, metadata, message streams, or inline CSS.
 - Only `outbound` is a valid stream on the suppression routes.
 - `TrackLinks` supports `None` and `HtmlOnly` only.
-- Only five custom headers are accepted.
+- Custom headers are any non-reserved header, at most 50, with ASCII values and no folding; some names are reserved, including `X-PM-*` (`X-PM-Tag` and `X-PM-Metadata-*` are rejected, not applied).
 - To, Cc and Bcc together are limited to 100 recipients.
 - A batch is not atomic and has no idempotency key.

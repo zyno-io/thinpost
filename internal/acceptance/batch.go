@@ -61,7 +61,13 @@ func (s *Service) AcceptBatch(ctx context.Context, app submission.App, req submi
 	total := 0
 	recipients := 0
 	for i, message := range req.Messages {
-		if message.Validate() != nil || (req.Adapter == "resend" && len(message.Envelope()) > 50) {
+		if err := message.Validate(); err != nil {
+			return submission.BatchReceipt{}, headerOrInvalid(err)
+		}
+		if err := submission.CheckHeaderPolicy(message); err != nil {
+			return submission.BatchReceipt{}, err
+		}
+		if req.Adapter == "resend" && len(message.Envelope()) > 50 {
 			return submission.BatchReceipt{}, submission.ErrInvalidMessage
 		}
 		recipients += len(message.Envelope())
@@ -146,4 +152,14 @@ func (s *Service) AcceptBatch(ctx context.Context, app submission.App, req submi
 		}
 	}
 	return receipt, err
+}
+
+// headerOrInvalid keeps a header rejection (its constant message tells the app
+// what to fix) and turns every other validation failure into ErrInvalidMessage.
+func headerOrInvalid(err error) error {
+	var h *submission.HeaderError
+	if errors.As(err, &h) {
+		return h
+	}
+	return submission.ErrInvalidMessage
 }

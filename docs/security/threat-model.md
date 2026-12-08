@@ -109,6 +109,7 @@ The edge itself only checks that a requested source is one of its own addresses 
 - API-key secrets appear only in the creation response. The database stores a digest. An app key is never accepted as an operator identity.
 - An administrator can pause an app. A pause stops new submissions and new send authorizations, but a permit already issued or a webhook already in flight can still complete.
 - Optional per-app submission rate limits and tracking event budgets limit what a compromised key can do.
+- **Custom headers are a deny-list.** The HTTP send routes accept any well-formed header except a reserved list: names Thinpost writes, recipient and identity headers (`Sender`, `Bcc`), receiver verdicts and signatures, trace and bounce-routing headers, `TLS-Required`, and other providers' and Thinpost's control namespaces. Names and values are bounded (50 headers, 16 KiB, printable ASCII, no folding), stored only in the encrypted source and the final message, covered by the DKIM signature and never logged or echoed in an error. An app can still set unreserved headers such as `List-Id`, `Precedence`, `Auto-Submitted` or `Feedback-ID` on its own mail from its own verified domain; the shared exposure is sending reputation, which the message content already carries. The reserved list is enforced when a message is accepted, not when it is read, so it can change without a reader rollout. Delivery headers in the console are readable by operators, and audited only for Enhanced Protection messages.
 
 ## Webhook destinations
 

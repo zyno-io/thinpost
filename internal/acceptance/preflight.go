@@ -1,6 +1,7 @@
 package acceptance
 
 import (
+	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"io"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/zyno-io/thinpost/internal/edgeprotocol"
 	"github.com/zyno-io/thinpost/internal/message"
+	"github.com/zyno-io/thinpost/internal/rawmime"
 	"github.com/zyno-io/thinpost/internal/submission"
 	"github.com/zyno-io/thinpost/internal/tracking"
 )
@@ -94,10 +96,31 @@ func preflightMessage(m submission.Message, listUnsubscribe bool) error {
 		Recipient: m.To[0], ListRecipients: true, ID: strings.Repeat("a", 32), Date: time.Unix(0, 0).UTC(),
 		SigningDomain: strings.ToLower(from.Address[at+1:]), Selector: strings.Repeat("a", 63), Signer: sizingSigner{},
 	})
-	if err != nil || len(final)+4096 > edgeprotocol.MaxMIMEBytes {
+	if err != nil || len(final)+4096 > edgeprotocol.MaxMIMEBytes || !headerBlockFits(final) {
 		return submission.ErrInvalidMessage
 	}
 	return nil
+}
+
+// maxHeaderFields is the field limit of the readers that parse delivered
+// headers (messagebody); preparation adds one Received field after Build.
+const maxHeaderFields = 256 - 1
+
+// headerBlockFits checks the built message's header block against the readers
+// that parse it later: the size bound preparation applies
+// (rawmime.MaxPreparedHeaders) and the field count.
+func headerBlockFits(final []byte) bool {
+	end := bytes.Index(final, []byte("\r\n\r\n"))
+	if end < 0 || end+2 > rawmime.MaxPreparedHeaders {
+		return false
+	}
+	fields := 0
+	for _, line := range bytes.Split(final[:end], []byte("\r\n")) {
+		if len(line) > 0 && line[0] != ' ' && line[0] != '\t' {
+			fields++
+		}
+	}
+	return fields <= maxHeaderFields
 }
 
 type sizingSigner struct{}

@@ -39,7 +39,7 @@ func (s *Server) postmarkBatch(w http.ResponseWriter, r *http.Request, app submi
 		item.Body = io.NopCloser(bytes.NewReader(entry))
 		message, to, err := decodePostmark(item, s.batchLimits())
 		if err != nil {
-			results = append(results, map[string]any{"ErrorCode": 300, "Message": "invalid or unsupported message"})
+			results = append(results, map[string]any{"ErrorCode": 300, "Message": headerMessage(err, "invalid or unsupported message")})
 			continue
 		}
 		message.EnhancedProtection = flag
@@ -57,7 +57,7 @@ func (s *Server) postmarkBatch(w http.ResponseWriter, r *http.Request, app submi
 			}
 			if errors.Is(err, submission.ErrInvalidMessage) {
 				code = 300
-				message = "invalid or unauthorized message"
+				message = headerMessage(err, "invalid or unauthorized message")
 			}
 			if errors.Is(err, submission.ErrInvalidKey) {
 				code = 10

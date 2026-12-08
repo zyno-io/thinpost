@@ -51,7 +51,7 @@ The body is JSON with these fields. At least one of `text` and `html` is require
 | `reply_to` | array of strings | Optional, at most 10. |
 | `subject` | string | At most 998 UTF-8 bytes, with no control characters other than tab. |
 | `text`, `html` | string | The bodies. |
-| `headers` | object | Only `List-Unsubscribe`, `List-Unsubscribe-Post`, `In-Reply-To` and `References`, each once. Use `reply_to`, not a `Reply-To` header. |
+| `headers` | object | Optional string values, at most 50. Any header that is not [reserved](/reference/compatibility/#custom-headers), each once. Use `reply_to`, not a `Reply-To` header. |
 | `attachments` | array | Up to 20 objects with `filename`, base64 `content` and optionally `content_type` and `content_id`. The decoded total is limited by the operator, 5 MiB by default. |
 | `enhanced_protection` | boolean | Require TLS to the recipient's server. See [Concepts](/guide/concepts#enhanced-protection). |
 | `tracking` | object | `{"opens": true, "clicks": true}`. Either key is optional. Overrides the app default for that kind. Enabling a kind needs an HTML body and a tracking runtime on the deployment. Opting out is always accepted. See [Open and click tracking](/guide/tracking). |

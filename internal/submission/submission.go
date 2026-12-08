@@ -167,6 +167,10 @@ type Message struct {
 	// Message-IDs can identify mail threads and must never be logged.
 	InReplyTo  string `json:"InReplyTo,omitempty"`
 	References string `json:"References,omitempty"`
+	// Headers: app-supplied header fields with no Thinpost meaning, sorted by
+	// ASCII-lowercase name, unique, values trimmed. Omitted when empty so earlier
+	// fingerprints and stored sources are byte-identical. Never log.
+	Headers []Header `json:"Headers,omitempty"`
 }
 
 // MaxEnvelopeRecipients is the most To, Cc and Bcc addresses together on one
@@ -505,6 +509,9 @@ func (m Message) Validate() error {
 	}
 	if ValidateInReplyTo(m.InReplyTo) != nil || ValidateReferences(m.References) != nil {
 		return ErrInvalidMessage
+	}
+	if err := ValidateHeaders(m.Headers); err != nil {
+		return err
 	}
 	if len(m.ReplyTo) > 10 {
 		return ErrInvalidMessage

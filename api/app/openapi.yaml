@@ -35,8 +35,8 @@ paths:
         here, and sending those headers is a 400. An Idempotency-Key makes a retry
         return the original message (200, same body) for 24 hours, scoped to the
         app and this route; reusing a key with a different request is a 409. The
-        permitted headers are List-Unsubscribe, List-Unsubscribe-Post,
-        In-Reply-To and References; reply addresses are reply_to. A message
+        headers takes any header that is not reserved (see the headers property);
+        reply addresses are reply_to. A message
         submitted with hold: true is stored but not sent until released (see
         releaseMessage) and the response carries X-Thinpost-Hold: held. The
         console's test-send options bypass_limits and bypass_recipient_policy
@@ -320,16 +320,31 @@ components:
         html: { type: string }
         headers:
           type: object
+          maxProperties: 50
           description: >-
-            At most these headers, each once and case-insensitive. Reply-To is
-            not accepted here; use reply_to. List-Unsubscribe conflicts with an
-            app that has Thinpost-managed unsubscribe.
-          additionalProperties: false
+            Custom headers, each name once (case-insensitive). Any header is
+            accepted except a reserved one: names Thinpost writes (From, To, Cc,
+            Bcc, Subject, Date, Message-ID, MIME-Version, Content-* other than
+            Content-Language), Sender, Return-Path, Received and other trace or
+            verdict headers (Received-SPF, Authentication-Results, ARC-*,
+            DKIM-Signature, DomainKey-Signature, Delivered-To, Errors-To,
+            Return-Receipt-To), Resent-*, TLS-Required, CFBL-Address, CFBL-Feedback-ID, BIMI-Location,
+            BIMI-Indicator, DomainKey-Status, X-MS-Exchange-Organization-*,
+            X-MS-Exchange-Forest-*, X-Thinpost-*, X-PM-*, X-SMTPAPI, X-SG-* and
+            X-Mailgun-*. Reply-To is not accepted here; use reply_to. A value is
+            printable ASCII and tab only (RFC 2047 encoded words for other
+            text), non-empty after trimming, with no folding, so Name plus value
+            is at most 998 bytes. All custom headers together are at most 16 KiB
+            and their names at most 768 bytes. The reply never echoes a name or
+            value. List-Unsubscribe is replaced, not merged, for an app that has
+            Thinpost-managed unsubscribe.
+          propertyNames: { pattern: "^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,64}$" }
           properties:
             List-Unsubscribe: { type: string }
             List-Unsubscribe-Post: { type: string, const: List-Unsubscribe=One-Click }
             In-Reply-To: { type: string }
             References: { type: string }
+          additionalProperties: { type: string, minLength: 1 }
         attachments:
           type: array
           maxItems: 20

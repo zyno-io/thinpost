@@ -36,9 +36,9 @@ func TestThreadingHeadersPassThroughEveryAdapter(t *testing.T) {
 func TestThreadingHeaderRejectionsEveryAdapter(t *testing.T) {
 	manyIDs := strings.TrimSpace(strings.Repeat("<a@b.example> ", 101))
 	cases := map[string][][2]string{
-		"client message-id":    {{"Message-ID", "<x@example.org>"}},
-		"message-id with ok":   {{"In-Reply-To", testReplyTo}, {"Message-Id", "<x@example.org>"}},
-		"other header":         {{"In-Reply-To", testReplyTo}, {"X-Custom", "1"}},
+		"client return-path":   {{"Return-Path", "<x@example.org>"}},
+		"return-path with ok":  {{"In-Reply-To", testReplyTo}, {"Return-PATH", "<x@example.org>"}},
+		"reserved header":      {{"In-Reply-To", testReplyTo}, {"Sender", "x@example.org"}},
 		"reply-to duplicate":   {{"In-Reply-To", testReplyTo}, {"IN-REPLY-TO", testReplyTo}},
 		"references duplicate": {{"References", testReferences}, {"references", testReferences}},
 		"in-reply-to two ids":  {{"In-Reply-To", testReferences}},
@@ -72,7 +72,7 @@ func TestThreadingHeaderRejectionsEveryAdapter(t *testing.T) {
 
 func TestThreadingPostmarkBatchRejectsOnlyBadItem(t *testing.T) {
 	f := &fakeService{app: submission.App{ID: "app-a"}}
-	batch := `[{"From":"sender@example.com","To":"to@example.net","Subject":"a","TextBody":"b","Headers":[{"Name":"Message-ID","Value":"<x@example.org>"}]},{"From":"sender@example.com","To":"to@example.net","Subject":"ok","TextBody":"b","Headers":[{"Name":"In-Reply-To","Value":"<p@example.org>"},{"Name":"References","Value":"<r@example.org>  <p@example.org>"}]}]`
+	batch := `[{"From":"sender@example.com","To":"to@example.net","Subject":"a","TextBody":"b","Headers":[{"Name":"Return-Path","Value":"<x@example.org>"}]},{"From":"sender@example.com","To":"to@example.net","Subject":"ok","TextBody":"b","Headers":[{"Name":"In-Reply-To","Value":"<p@example.org>"},{"Name":"References","Value":"<r@example.org>  <p@example.org>"}]}]`
 	w := request(t, New(f), "/email/batch", batch, map[string]string{"X-Postmark-Server-Token": "valid-key"})
 	var results []struct{ ErrorCode int }
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &results) != nil || len(results) != 2 || results[0].ErrorCode != 300 || results[1].ErrorCode != 0 || len(f.requests) != 1 ||

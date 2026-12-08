@@ -107,3 +107,47 @@ func TestDecodeSource(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceHeaders(t *testing.T) {
+	const prefix = `{"version":2,"message":{"From":"a@example.com","To":["b@example.net"],"Subject":"s","Text":"t","EnhancedProtection":false`
+	good := prefix + `,"Headers":[{"Name":"Importance","Value":"High"},{"Name":"X-Priority","Value":"1"}]}}`
+	source, err := DecodeSource([]byte(good), false)
+	if err != nil || len(source.Message.Headers) != 2 || source.Message.Headers[1].Value != "1" {
+		t.Fatal("canonical headers", err)
+	}
+	// A name the admission policy reserves but that renders safely still
+	// decodes: reads never apply policy.
+	if _, err := DecodeSource([]byte(prefix+`,"Headers":[{"Name":"X-PM-Tag","Value":"t"}]}}`), false); err != nil {
+		t.Fatal("policy-reserved name refused at read time", err)
+	}
+	m := validMessage()
+	m.Headers = []Header{{"X-PM-Tag", "t"}}
+	if m.Validate() != nil || CheckHeaderPolicy(m) == nil {
+		t.Fatal("read accepts but admission must refuse X-PM-Tag")
+	}
+	for _, bad := range []string{
+		`,"Headers":[{"Name":"Subject","Value":"x"}]}}`,
+		`,"Headers":[{"Name":"X-b","Value":"1"},{"Name":"X-a","Value":"1"}]}}`,
+		`,"Headers":[{"Name":"X-a","Value":" 1"}]}}`,
+		`,"Headers":[{"Name":"X-a","Value":"1","Extra":"x"}]}}`,
+		`,"Headers":[{"Name":"X a","Value":"1"}]}}`,
+	} {
+		if _, err := DecodeSource([]byte(prefix+bad), false); !errors.Is(err, ErrInvalidSource) {
+			t.Fatalf("%s accepted (%v)", bad, err)
+		}
+	}
+	m = validMessage()
+	m.Headers = []Header{{"Importance", "High"}, {"X-Priority", "1"}}
+	data, err := EncodeSource(m)
+	if err != nil || !strings.Contains(string(data), `"Headers":[{"Name":"Importance","Value":"High"},{"Name":"X-Priority","Value":"1"}]`) {
+		t.Fatal("encoded form", string(data), err)
+	}
+	round, err := DecodeSource(data, false)
+	if err != nil || !reflect.DeepEqual(round.Message.Headers, m.Headers) {
+		t.Fatal("round trip", err)
+	}
+	empty, err := EncodeSource(validMessage())
+	if err != nil || strings.Contains(string(empty), "Headers") {
+		t.Fatal("Headers present when empty", string(empty), err)
+	}
+}

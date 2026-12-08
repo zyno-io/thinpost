@@ -236,8 +236,16 @@ func (s *Service) Accept(ctx context.Context, app submission.App, req submission
 	if s.repository == nil || s.objects == nil {
 		return submission.Receipt{}, submission.ErrUnavailable
 	}
-	if app.ID == "" || req.Adapter == "" || req.Message.Validate() != nil {
+	if app.ID == "" || req.Adapter == "" {
 		return submission.Receipt{}, submission.ErrInvalidMessage
+	}
+	if err := req.Message.Validate(); err != nil {
+		return submission.Receipt{}, headerOrInvalid(err)
+	}
+	// Admission-only policy: the only writers of sources are Accept and
+	// AcceptBatch, so the reserved list can change without a reader rollout.
+	if err := submission.CheckHeaderPolicy(req.Message); err != nil {
+		return submission.Receipt{}, err
 	}
 	// The operator principal and the console adapter are bound to each other:
 	// an operator never carries a key or an idempotency key, and no key

@@ -31,7 +31,7 @@ Everything else is 404. SendGrid's other v3 APIs (templates, suppressions, stats
 | `content` | Array of `{type, value}`. `type` is `text/plain` or `text/html`, each at most once. |
 | `attachments` | Array, see below. |
 | `tracking_settings` | See below. |
-| `headers` | Object of string values, at most five entries, restricted to the [accepted headers](/reference/compatibility/#custom-headers). |
+| `headers` | Object of string values, at most 50 entries, any header that is not [reserved](/reference/compatibility/#custom-headers). |
 
 Any other field is rejected with 400, including `categories`, `custom_args`, `send_at`, `batch_id`, `template_id`, `asm`, `ip_pool_name` and `mail_settings`. Every object inside the supported fields is also decoded strictly: an unknown key is a 400. There are no substitutions or dynamic template data.
 
@@ -47,8 +47,9 @@ Each personalization becomes its own message. Supported keys:
 | `cc`, `bcc` | Arrays of `{email, name}`. An empty array is 400. |
 | `from` | Optional `{email, name}` overriding the root `from` for this message. |
 | `subject` | Optional string overriding the root `subject`. `null` is 400. |
+| `headers` | Optional object of string values, with the same rules as the root `headers`. It is combined with the root `headers` for this message only; a name in both is 400. |
 
-Other keys (`headers`, `substitutions`, `custom_args`, `dynamic_template_data`, `send_at`) are rejected. Root-level `cc` and `bcc` are rejected; recipients are per personalization.
+Other keys (`substitutions`, `custom_args`, `dynamic_template_data`, `send_at`) are rejected. Root-level `cc` and `bcc` are rejected; recipients are per personalization.
 
 Within one message, To, Cc and Bcc together are limited to 100 addresses. Across the whole request the limit is 1,000 recipients. Shared content, attachments, reply addresses and tracking settings apply to every message. Each distinct sender domain, including per-personalization `from` overrides, must be an active sender domain of the app.
 
