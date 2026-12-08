@@ -1494,7 +1494,9 @@ paths:
         Adds addresses as manual entries with origin console, in one transaction.
         Addresses are accepted only in the body. Any invalid entry fails the whole
         request with 400. One row per app and case-insensitive address: an address
-        already on the list is reported as exists and keeps its first reason.
+        already on the list is reported as exists and keeps its first reason,
+        except an active expiring hard_bounce entry (one with expires_at), which
+        becomes a permanent manual entry and is reported as added.
         Audited as suppression.added with the suppression ID, reason and origin;
         the address is never recorded.
       requestBody:
@@ -3110,8 +3112,9 @@ components:
         id: { $ref: '#/components/schemas/Id' }
         address: { type: string, minLength: 3, maxLength: 998, description: Case preserved as added. Plaintext; present in backups. }
         reason: { $ref: '#/components/schemas/SuppressionReason' }
-        origin: { type: string, enum: [recipient, api, console], description: Only console is created by this API; recipient is created automatically (hard_bounce from an RCPT-stage 5.1.1 or 5.1.10 rejection). }
+        origin: { type: string, enum: [recipient, api, console], description: 'Only console is created by this API; recipient is created automatically (hard_bounce from an RCPT-stage rejection: permanent for enhanced status 5.1.1, 5.1.10 or 5.1.3; expiring after 30 days for 5.2.1, 5.1.6, or a bare 550 whose reply text does not look like a policy block).' }
         created_at: { type: string, format: date-time }
+        expires_at: { type: string, format: date-time, description: 'Present only on an automatically created hard_bounce that expires (30 days after the latest qualifying bounce); omitted for permanent entries. Once passed the entry is no longer listed or applied. A manual add of the same address in the console makes it permanent.' }
         source_message_id: { $ref: '#/components/schemas/Id' }
     SuppressionPage:
       type: object
@@ -3209,12 +3212,24 @@ components:
           description: Earliest eligibility for a queued delivery; app status, the gate, tracking and worker availability can delay dispatch.
         last_completed_outcome:
           type: string
-          description: Outcome of the latest completed attempt by start time, including local outcomes; this contains no SMTP response text.
+          description: Outcome of the latest completed attempt by start time, including local outcomes; this contains no SMTP response text (see last_smtp_text).
         last_smtp_code:
           type: integer
           minimum: 0
           maximum: 599
           description: SMTP response code for that attempt; zero means no SMTP response was recorded.
+        last_smtp_text:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[!-~]( ?[!-~])*$'
+          description: >-
+            Text of the 4xx or 5xx reply that drew last_smtp_code, as received but made printable: control characters dropped, non-ASCII characters
+            replaced by "?", multi-line replies joined with single spaces, at most 256 characters (ending in "..." when cut), and the per-delivery
+            bounce address token masked as b+<token>. It is the remote server's own wording and is not trusted: it can contain addresses, host names,
+            IP addresses and, for a reply to the message data, parts of the message. Present only together with a last_smtp_code from 400 to 599.
+            Absent for accepted attempts, attempts with no reply, attempts recorded before this field existed or by an older sending worker, and results replayed after a
+            connection loss.
         tracking:
           $ref: '#/components/schemas/DeliveryTracking'
         feedback:

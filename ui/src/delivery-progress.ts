@@ -1,8 +1,8 @@
 /**
  * Reads the optional per-delivery attempt fields of the message detail
  * response (retry_attempts, next_attempt_at, last_completed_outcome,
- * last_smtp_code). Field names come from the generated DeliverySummary type,
- * where all four are optional. Control planes deployed before these fields
+ * last_smtp_code, last_smtp_text). Field names come from the generated
+ * DeliverySummary type, where all five are optional. Control planes deployed before these fields
  * existed omit them, and the generated types are not checked at runtime, so
  * every value is still treated as untrusted and checked before it is shown. A
  * value that fails its check is treated as not reported rather than displayed.
@@ -10,7 +10,8 @@
 import type { DeliverySummary } from '@/openapi-client-generated';
 import type { StateLabel } from '@/states';
 
-type ProgressField = 'retry_attempts' | 'next_attempt_at' | 'last_completed_outcome' | 'last_smtp_code';
+// last_smtp_text is in the type only: the server never sends text without a code, so it is not a field that makes a delivery count as having progress.
+type ProgressField = 'retry_attempts' | 'next_attempt_at' | 'last_completed_outcome' | 'last_smtp_code' | 'last_smtp_text';
 
 /** The contract's optional progress fields, with each value unverified until checked. */
 type UntrustedProgress = { [K in keyof Pick<DeliverySummary, ProgressField>]?: unknown };
@@ -28,9 +29,17 @@ export interface DeliveryProgress {
     lastOutcomeKey: string | null;
     /** SMTP code of that attempt (0 means none recorded); null when absent or invalid. */
     lastSmtpCode: number | null;
+    /**
+     * The remote mail server's reply text for that attempt, cleaned by the server; null unless the code is 4xx/5xx and
+     * the text is 1-256 printable ASCII characters with single spaces. Untrusted wording; show as plain text only.
+     */
+    lastSmtpText: string | null;
 }
 
 const FIELDS: readonly ProgressField[] = ['retry_attempts', 'next_attempt_at', 'last_completed_outcome', 'last_smtp_code'];
+
+const SMTP_TEXT = /^[!-~](?: ?[!-~])*$/;
+const MAX_SMTP_TEXT_LENGTH = 256;
 
 const MAX_TIME_LENGTH = 64;
 
@@ -67,6 +76,11 @@ const OUTCOMES: Record<string, { label: string; description: string }> = {
 
 function isInteger(value: unknown, min: number, max: number): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+
+function readSmtpText(text: unknown, code: unknown): string | null {
+    if (!isInteger(code, 400, 599)) return null;
+    return typeof text === 'string' && text.length <= MAX_SMTP_TEXT_LENGTH && SMTP_TEXT.test(text) ? text : null;
 }
 
 function readTime(value: unknown): string | null {
@@ -108,7 +122,8 @@ export function readDeliveryProgress(delivery: unknown): DeliveryProgress {
         hasCompletedAttempt: hasOutcome || hasCode,
         lastOutcome: hasOutcome ? attemptOutcome(outcome) : null,
         lastOutcomeKey: typeof outcome === 'string' && Object.hasOwn(OUTCOMES, outcome) ? outcome : null,
-        lastSmtpCode: isInteger(code, 0, 599) ? code : null
+        lastSmtpCode: isInteger(code, 0, 599) ? code : null,
+        lastSmtpText: readSmtpText(v.last_smtp_text, code)
     };
 }
 

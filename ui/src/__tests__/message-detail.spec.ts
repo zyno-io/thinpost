@@ -546,7 +546,8 @@ describe('delivery attempt details', () => {
         expect(text).toContain('including one in progress');
         expect(text).toContain("Holds caused by recipient rules aren't counted");
         expect(text).toContain('not when it will actually be sent');
-        expect(text).toContain("reply text isn't shown");
+        expect(text).toContain("server's reply text was recorded, it appears below the code");
+        expect(text).not.toContain("reply text isn't shown");
     });
 
     it('says no SMTP response was recorded for code zero and shows a delivery with no completed attempt', async () => {
@@ -564,6 +565,39 @@ describe('delivery attempt details', () => {
         expect(cell(DENIED_ID, 'retry-attempts').text()).toBe('0');
         expect(cell(FRESH_ID, 'last-attempt').text()).toBe('None completed');
         expect(cell(FRESH_ID, 'retry-attempts').text()).toBe('0');
+    });
+
+    it('shows the remote reply text under the code as plain text', async () => {
+        const text = '5.1.1 <ada@example.org>: Recipient address rejected: <b>User</b> unknown';
+        withDeliveries([
+            { id: QUEUED_ID, recipient_index: 0, state: 'failed', retry_attempts: 1, last_completed_outcome: 'rejected', last_smtp_code: 550, last_smtp_text: text },
+            { id: ACCEPTED_ID, recipient_index: 1, state: 'accepted', retry_attempts: 1, last_completed_outcome: 'accepted', last_smtp_code: 250 }
+        ]);
+        await mountAt(`/apps/${APP_ID}/messages/${MESSAGE_ID}`);
+
+        const reply = cell(QUEUED_ID, 'last-attempt').find('[data-field="smtp-reply"]');
+        expect(reply.exists()).toBe(true);
+        expect(reply.text()).toBe(text);
+        expect(reply.attributes('title')).toBe(`Reply from the recipient's mail server, as received: ${text}`);
+        // Markup-looking text is shown literally, never parsed or linked.
+        expect(reply.find('b').exists()).toBe(false);
+        expect(reply.find('a').exists()).toBe(false);
+        expect(cell(QUEUED_ID, 'last-attempt').text()).toContain('550 · permanent');
+        expect(cell(ACCEPTED_ID, 'last-attempt').find('[data-field="smtp-reply"]').exists()).toBe(false);
+    });
+
+    it.each([
+        ['a control character', 'Mailbox unavailable\u001b[31m'],
+        ['a non-ASCII character', 'Mailbox caf\u00e9 unavailable'],
+        ['257 characters', 'x'.repeat(257)],
+        ['double spaces', 'Mailbox  unavailable'],
+        ['a non-string', { text: 'Mailbox unavailable' }]
+    ])('does not render reply text with %s', async (_label, bad) => {
+        withDeliveries([{ id: QUEUED_ID, recipient_index: 0, state: 'failed', retry_attempts: 1, last_completed_outcome: 'rejected', last_smtp_code: 550, last_smtp_text: bad }]);
+        await mountAt(`/apps/${APP_ID}/messages/${MESSAGE_ID}`);
+        expect(cell(QUEUED_ID, 'last-attempt').find('[data-field="smtp-reply"]').exists()).toBe(false);
+        expect(cell(QUEUED_ID, 'last-attempt').text()).toContain('550');
+        expect(document.body.innerHTML).not.toContain('Mailbox');
     });
 
     it('shows malformed values as not reported and never echoes response text', async () => {

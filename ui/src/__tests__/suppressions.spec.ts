@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { authState } from '@/auth';
 import { clearSavedSuppressionSearches, savedSuppressionSearch, saveSuppressionSearch } from '@/suppression-search-store';
-import { originLabel, parseAddresses, parseSuppressionQuery, reasonLabel } from '@/suppressions';
+import { expiryOf, originLabel, parseAddresses, parseSuppressionQuery, reasonLabel } from '@/suppressions';
 
 describe('suppression helpers', () => {
     it('treats a leading @ as an exact domain search', () => {
@@ -30,6 +30,15 @@ describe('suppression helpers', () => {
         expect(originLabel('api')).toBe('API');
         expect(originLabel('console')).toBe('Console');
         expect(originLabel('x')).toBe('Unknown');
+    });
+});
+
+describe('suppression expiry', () => {
+    it('reads expires_at only when it is a parseable time', () => {
+        expect(expiryOf({ expires_at: '2026-11-04T09:30:00Z' })).toBe('2026-11-04T09:30:00Z');
+        for (const bad of [undefined, null, '', 'soon', 42, {}, 'x'.repeat(65)]) expect(expiryOf({ expires_at: bad })).toBeNull();
+        expect(expiryOf({})).toBeNull();
+        expect(expiryOf(null)).toBeNull();
     });
 });
 

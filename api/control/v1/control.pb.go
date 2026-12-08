@@ -1825,11 +1825,18 @@ type DeliveryResult struct {
 	SmtpCode   uint32                 `protobuf:"varint,5,opt,name=smtp_code,json=smtpCode,proto3" json:"smtp_code,omitempty"`
 	// Additive (schema 34): the SMTP command that drew smtp_code, and the
 	// enhanced status code (digits only, matching ^[245]\.\d{1,3}\.\d{1,3}$)
-	// parsed from the start of the reply text. Reply text is never carried.
-	// Absent from older workers; unknown to older control planes, which echo
-	// them unchanged in the acknowledgement.
-	SmtpStage     SmtpStage `protobuf:"varint,6,opt,name=smtp_stage,json=smtpStage,proto3,enum=thinpost.control.v1.SmtpStage" json:"smtp_stage,omitempty"`
-	SmtpEnhanced  string    `protobuf:"bytes,7,opt,name=smtp_enhanced,json=smtpEnhanced,proto3" json:"smtp_enhanced,omitempty"`
+	// parsed from the start of the reply text. Absent from older workers;
+	// unknown to older control planes, which echo them unchanged in the
+	// acknowledgement.
+	SmtpStage    SmtpStage `protobuf:"varint,6,opt,name=smtp_stage,json=smtpStage,proto3,enum=thinpost.control.v1.SmtpStage" json:"smtp_stage,omitempty"`
+	SmtpEnhanced string    `protobuf:"bytes,7,opt,name=smtp_enhanced,json=smtpEnhanced,proto3" json:"smtp_enhanced,omitempty"`
+	// Additive (schema 54): the text of the 4xx/5xx reply that drew smtp_code,
+	// cleaned by the worker (printable ASCII, single spaces, at most 256 bytes,
+	// the bounce token masked). Empty without such a reply and in a result
+	// replayed from the journal, which holds no text. Not compared in
+	// acknowledgements. Never sent by older workers; unknown to older control
+	// planes, which echo it unchanged.
+	SmtpText      string `protobuf:"bytes,8,opt,name=smtp_text,json=smtpText,proto3" json:"smtp_text,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1913,8 +1920,16 @@ func (x *DeliveryResult) GetSmtpEnhanced() string {
 	return ""
 }
 
+func (x *DeliveryResult) GetSmtpText() string {
+	if x != nil {
+		return x.SmtpText
+	}
+	return ""
+}
+
 // Acknowledgement is sent only after trusted commits the exact result. The
-// worker compares all identity and outcome fields before deleting its journal.
+// worker compares all identity and outcome fields (not smtp_text) before deleting
+// its journal.
 type ResultAcknowledgement struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Result        *DeliveryResult        `protobuf:"bytes,1,opt,name=result,proto3" json:"result,omitempty"`
@@ -2853,7 +2868,7 @@ const file_api_control_v1_control_proto_rawDesc = "" +
 	"\n" +
 	"journal_id\x18\a \x01(\tR\tjournalId\"J\n" +
 	"\vStartPermit\x12;\n" +
-	"\arequest\x18\x01 \x01(\v2!.thinpost.control.v1.StartRequestR\arequest\"\xa7\x02\n" +
+	"\arequest\x18\x01 \x01(\v2!.thinpost.control.v1.StartRequestR\arequest\"\xc4\x02\n" +
 	"\x0eDeliveryResult\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x1f\n" +
@@ -2864,7 +2879,8 @@ const file_api_control_v1_control_proto_rawDesc = "" +
 	"\tsmtp_code\x18\x05 \x01(\rR\bsmtpCode\x12=\n" +
 	"\n" +
 	"smtp_stage\x18\x06 \x01(\x0e2\x1e.thinpost.control.v1.SmtpStageR\tsmtpStage\x12#\n" +
-	"\rsmtp_enhanced\x18\a \x01(\tR\fsmtpEnhanced\"T\n" +
+	"\rsmtp_enhanced\x18\a \x01(\tR\fsmtpEnhanced\x12\x1b\n" +
+	"\tsmtp_text\x18\b \x01(\tR\bsmtpText\"T\n" +
 	"\x15ResultAcknowledgement\x12;\n" +
 	"\x06result\x18\x01 \x01(\v2#.thinpost.control.v1.DeliveryResultR\x06result\"\x90\x01\n" +
 	"\vBounceStart\x12\x1b\n" +

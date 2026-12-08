@@ -10,7 +10,7 @@ import (
 )
 
 // runtimeGrantSchemaVersion forces a privilege review when a migration is added.
-const runtimeGrantSchemaVersion = 53
+const runtimeGrantSchemaVersion = 54
 
 // GrantRuntimeRole grants only the reviewed runtime operations. It is an
 // explicit maintenance operation, not an application startup migration. The
@@ -81,7 +81,7 @@ func grantRuntimeRoleTx(ctx context.Context, tx *sql.Tx, role string) error {
 		{"idempotency_keys", "SELECT, INSERT, UPDATE, DELETE"},
 		{"controller_leases", "SELECT, INSERT, UPDATE"},
 		{"bounce_receipts", "SELECT, INSERT"},
-		{"suppressions", "SELECT, INSERT, DELETE, UPDATE (reason, origin, source_message_id)"},
+		{"suppressions", "SELECT, INSERT, DELETE, UPDATE (reason, origin, source_message_id, expires_at)"},
 		{"recipient_feedback", "SELECT, INSERT"},
 		{"feedback_mailbox", "SELECT, INSERT, UPDATE"},
 		{"feedback_reporters", "SELECT, INSERT, DELETE"},

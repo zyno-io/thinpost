@@ -15,9 +15,29 @@ import (
 // Suppression addresses are plaintext, like message_recipients. Nothing in
 // this file logs one, wraps one into an error, writes one to an audit row or
 // puts one in SQL text: every failure is an admin sentinel, every statement
-// takes values as parameters, and writes use ON CONFLICT DO NOTHING so a
-// constraint violation (whose DETAIL would quote the row) cannot fire. Go
+// takes values as parameters, and every insert carries an ON CONFLICT clause
+// (DO NOTHING, or a guarded DO UPDATE) so a unique violation (whose DETAIL
+// would quote the row) cannot fire. Go
 // validation mirrors every CHECK on the table.
+
+// suppressionActive keeps an expired entry out of every read: it counts as
+// absent. The column is unqualified; the claim query spells it with an alias.
+const suppressionActive = `(expires_at IS NULL OR expires_at>clock_timestamp())`
+
+// suppressionColumns and scanSuppression read an entry's public columns.
+const suppressionColumns = `id,address,reason,origin,created_at,COALESCE(source_message_id,''),expires_at`
+
+func scanSuppression(row interface{ Scan(...any) error }) (admin.Suppression, error) {
+	var item admin.Suppression
+	var expires sql.NullTime
+	if err := row.Scan(&item.ID, &item.Address, &item.Reason, &item.Origin, &item.CreatedAt, &item.SourceMessageID, &expires); err != nil {
+		return admin.Suppression{}, err
+	}
+	if expires.Valid {
+		item.ExpiresAt = &expires.Time
+	}
+	return item, nil
+}
 
 func validSuppressionReason(reason string) bool { return admin.ValidSuppressionReason(reason) }
 
@@ -78,8 +98,8 @@ func (r *Repository) ListSuppressions(ctx context.Context, appID string, query a
 	if err != nil {
 		return page, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,address,reason,origin,created_at,COALESCE(source_message_id,'') FROM suppressions
-		WHERE app_id=$1 AND ($2::text IS NULL OR reason=$2) AND ($3::text IS NULL OR address_lower LIKE $3 ESCAPE '\')
+	rows, err := tx.QueryContext(ctx, `SELECT `+suppressionColumns+` FROM suppressions
+		WHERE app_id=$1 AND `+suppressionActive+` AND ($2::text IS NULL OR reason=$2) AND ($3::text IS NULL OR address_lower LIKE $3 ESCAPE '\')
 		AND ($4::text IS NULL OR domain_lower=$4) AND ($5::timestamptz IS NULL OR (created_at,id)<($5,$6::text))
 		ORDER BY created_at DESC,id DESC LIMIT $7`, appID, reason, addressLike, domainExact, before, cursor.ID, query.Limit+1)
 	if err != nil {
@@ -87,9 +107,9 @@ func (r *Repository) ListSuppressions(ctx context.Context, appID string, query a
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var item admin.Suppression
-		if err = rows.Scan(&item.ID, &item.Address, &item.Reason, &item.Origin, &item.CreatedAt, &item.SourceMessageID); err != nil {
-			return admin.SuppressionPage{}, err
+		item, scanErr := scanSuppression(rows)
+		if scanErr != nil {
+			return admin.SuppressionPage{}, scanErr
 		}
 		page.Suppressions = append(page.Suppressions, item)
 	}
@@ -181,11 +201,14 @@ func (r *Repository) addSuppressions(ctx context.Context, actor, appID, keyID, o
 			if idErr != nil {
 				return nil, idErr
 			}
-			err = tx.QueryRowContext(ctx, `INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin)
+			// An expired entry counts as absent: it is replaced by the insert.
+			if _, err = tx.ExecContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND expires_at<=clock_timestamp()`, appID, e.lower); err != nil {
+				return nil, err
+			}
+			item, err = scanSuppression(tx.QueryRowContext(ctx, `INSERT INTO suppressions(id,app_id,address,address_lower,domain_lower,reason,origin)
 				VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT (app_id,address_lower) DO NOTHING
-				RETURNING id,address,reason,origin,created_at,COALESCE(source_message_id,'')`,
-				id, appID, e.address, e.lower, e.domain, admin.SuppressionReasonManual, origin).
-				Scan(&item.ID, &item.Address, &item.Reason, &item.Origin, &item.CreatedAt, &item.SourceMessageID)
+				RETURNING `+suppressionColumns,
+				id, appID, e.address, e.lower, e.domain, admin.SuppressionReasonManual, origin))
 			if err == nil {
 				inserted = true
 				break
@@ -193,8 +216,22 @@ func (r *Repository) addSuppressions(ctx context.Context, actor, appID, keyID, o
 			if !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
-			err = tx.QueryRowContext(ctx, `SELECT id,address,reason,origin,created_at,COALESCE(source_message_id,'') FROM suppressions WHERE app_id=$1 AND address_lower=$2`, appID, e.lower).
-				Scan(&item.ID, &item.Address, &item.Reason, &item.Origin, &item.CreatedAt, &item.SourceMessageID)
+			// An operator's add in the console turns an active expiring hard bounce
+			// into a permanent manual entry: it must not lapse. It keeps its ID and
+			// creation time and is reported as added. A provider API add reports the
+			// entry as existing and leaves it recipient-originated.
+			if origin == admin.SuppressionOriginConsole {
+				item, err = scanSuppression(tx.QueryRowContext(ctx, `UPDATE suppressions SET reason='manual',origin=$3,source_message_id=NULL,expires_at=NULL
+					WHERE app_id=$1 AND address_lower=$2 AND reason='hard_bounce' AND expires_at IS NOT NULL RETURNING `+suppressionColumns, appID, e.lower, origin))
+				if err == nil {
+					inserted = true
+					break
+				}
+				if !errors.Is(err, sql.ErrNoRows) {
+					return nil, err
+				}
+			}
+			item, err = scanSuppression(tx.QueryRowContext(ctx, `SELECT `+suppressionColumns+` FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND `+suppressionActive, appID, e.lower))
 			if err == nil {
 				status = "exists"
 				break
@@ -242,7 +279,12 @@ func (r *Repository) DeleteSuppressions(ctx context.Context, actor, appID string
 	if err != nil {
 		return 0, err
 	}
-	rows, err := tx.QueryContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND id=ANY($2::text[]) RETURNING id,reason,origin`, appID, ids)
+	// Expired entries count as absent, so they are not reported as removed, but
+	// their plaintext addresses are not kept either.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND id=ANY($2::text[]) AND expires_at<=clock_timestamp()`, appID, ids); err != nil {
+		return 0, err
+	}
+	rows, err := tx.QueryContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND id=ANY($2::text[]) AND `+suppressionActive+` RETURNING id,reason,origin`, appID, ids)
 	if err != nil {
 		return 0, err
 	}
@@ -295,7 +337,7 @@ func (r *Repository) SuppressedRecipients(ctx context.Context, appID string, low
 	}
 	defer tx.Rollback()
 	var count int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM suppressions WHERE app_id=$1 AND address_lower=ANY($2::text[])`, appID, lowers).Scan(&count); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM suppressions WHERE app_id=$1 AND address_lower=ANY($2::text[]) AND `+suppressionActive, appID, lowers).Scan(&count); err != nil {
 		return 0, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -351,6 +393,8 @@ func (r *Repository) ListProviderSuppressions(ctx context.Context, appID string,
 		anchorID, newer = f.Before, true
 	}
 	if anchorID != "" {
+		// The anchor may have expired since the previous page; it only fixes a
+		// position, so it is read whether or not it is still active.
 		err = tx.QueryRowContext(ctx, `SELECT created_at FROM suppressions WHERE app_id=$1 AND id=$2`, appID, anchorID).Scan(&anchorAt.Time)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, false, submission.ErrInvalidMessage
@@ -374,7 +418,7 @@ func (r *Repository) ListProviderSuppressions(ctx context.Context, appID string,
 	}
 	// order is one of two constants, never input.
 	rows, err := tx.QueryContext(ctx, `SELECT id,address,reason,origin,created_at,COALESCE(source_message_id,'') FROM suppressions
-		WHERE app_id=$1 AND ($2::text[] IS NULL OR reason=ANY($2)) AND ($3::text[] IS NULL OR origin=ANY($3))
+		WHERE app_id=$1 AND `+suppressionActive+` AND ($2::text[] IS NULL OR reason=ANY($2)) AND ($3::text[] IS NULL OR origin=ANY($3))
 		AND ($4::timestamptz IS NULL OR created_at>=$4) AND ($5::timestamptz IS NULL OR created_at<$5)
 		AND ($6::timestamptz IS NULL OR (created_at,id)<($6,$8::text)) AND ($7::timestamptz IS NULL OR (created_at,id)>($7,$8::text))
 		ORDER BY created_at `+order+`,id `+order+` LIMIT $9`, appID, reasons, origins, from, to, older, newerAt, anchorID, f.Limit+1)
@@ -449,8 +493,12 @@ func (r *Repository) DeleteProviderSuppressions(ctx context.Context, app submiss
 	}
 	results := make([]bool, len(lowers))
 	for i, lower := range lowers {
+		// An expired entry is absent: removed without a report or audit row.
+		if _, err = tx.ExecContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND expires_at<=clock_timestamp()`, appID, lower); err != nil {
+			return nil, err
+		}
 		var item admin.Suppression
-		err = tx.QueryRowContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND origin<>'recipient' AND reason<>'spam_complaint' RETURNING id,reason,origin`, appID, lower).
+		err = tx.QueryRowContext(ctx, `DELETE FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND `+suppressionActive+` AND origin<>'recipient' AND reason<>'spam_complaint' RETURNING id,reason,origin`, appID, lower).
 			Scan(&item.ID, &item.Reason, &item.Origin)
 		if err == nil {
 			if err = insertSuppressionAudit(ctx, tx, actor, appID, "suppression.removed", item); err != nil {
@@ -463,7 +511,7 @@ func (r *Repository) DeleteProviderSuppressions(ctx context.Context, app submiss
 			return nil, err
 		}
 		var protected bool
-		err = tx.QueryRowContext(ctx, `SELECT true FROM suppressions WHERE app_id=$1 AND address_lower=$2`, appID, lower).Scan(&protected)
+		err = tx.QueryRowContext(ctx, `SELECT true FROM suppressions WHERE app_id=$1 AND address_lower=$2 AND `+suppressionActive, appID, lower).Scan(&protected)
 		if errors.Is(err, sql.ErrNoRows) {
 			results[i] = true
 			continue

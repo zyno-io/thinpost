@@ -155,11 +155,18 @@ message DeliveryResult {
   uint32 smtp_code = 5;
   // Additive (schema 34): the SMTP command that drew smtp_code, and the
   // enhanced status code (digits only, matching ^[245]\.\d{1,3}\.\d{1,3}$)
-  // parsed from the start of the reply text. Reply text is never carried.
-  // Absent from older workers; unknown to older control planes, which echo
-  // them unchanged in the acknowledgement.
+  // parsed from the start of the reply text. Absent from older workers;
+  // unknown to older control planes, which echo them unchanged in the
+  // acknowledgement.
   SmtpStage smtp_stage = 6;
   string smtp_enhanced = 7;
+  // Additive (schema 54): the text of the 4xx/5xx reply that drew smtp_code,
+  // cleaned by the worker (printable ASCII, single spaces, at most 256 bytes,
+  // the bounce token masked). Empty without such a reply and in a result
+  // replayed from the journal, which holds no text. Not compared in
+  // acknowledgements. Never sent by older workers; unknown to older control
+  // planes, which echo it unchanged.
+  string smtp_text = 8;
 }
 enum SmtpStage {
   SMTP_STAGE_UNSPECIFIED = 0;
@@ -168,7 +175,8 @@ enum SmtpStage {
   SMTP_STAGE_DATA = 3;
 }
 // Acknowledgement is sent only after trusted commits the exact result. The
-// worker compares all identity and outcome fields before deleting its journal.
+// worker compares all identity and outcome fields (not smtp_text) before deleting
+// its journal.
 message ResultAcknowledgement { DeliveryResult result = 1; }
 
 // Edge streams an inbound bounce through the existing connection. Its public

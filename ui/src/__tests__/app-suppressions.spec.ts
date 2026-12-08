@@ -90,6 +90,24 @@ describe('suppressions screen', () => {
         expect(rows()[0]!.find('a').exists()).toBe(false);
     });
 
+    it('shows when an expiring entry lapses and nothing for permanent or malformed values', async () => {
+        api.listAppSuppressions.mockResolvedValue({
+            data: {
+                suppressions: [
+                    row(1, { reason: 'hard_bounce', origin: 'recipient', expires_at: '2026-11-04T09:30:00Z' }),
+                    row(2, { reason: 'hard_bounce', origin: 'recipient' }),
+                    row(3, { reason: 'hard_bounce', origin: 'recipient', expires_at: 'tomorrow <b>' })
+                ]
+            }
+        });
+        await mountAt();
+        expect(rows()).toHaveLength(3);
+        expect(rows()[0]!.find('[data-field="expires"]').text()).toMatch(/^Expires .*2026/);
+        expect(rows()[1]!.find('[data-field="expires"]').exists()).toBe(false);
+        expect(rows()[2]!.find('[data-field="expires"]').exists()).toBe(false);
+        expect(rows()[2]!.text()).not.toContain('tomorrow');
+    });
+
     it('shows the help text', async () => {
         await mountAt();
         const help = await openHelp(wrapper!, 'suppression list');

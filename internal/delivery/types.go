@@ -164,6 +164,11 @@ type Result struct {
 	// reported by schema-34 Edge workers with 4xx/5xx replies and otherwise
 	// empty. Neither is reply text.
 	SMTPStage, SMTPEnhanced string
+	// SMTPText is the remote reply text as cleaned by smtpreply, set only from a
+	// live schema-54 Edge result with a 4xx/5xx code. It is the remote server's
+	// wording: never log it, wrap it into an error, or write it to a webhook or
+	// the oplog. A result replayed from the journal has none.
+	SMTPText string
 	// SuppressionReason is set only by the claim transaction for
 	// OutcomeSuppressed; it is never populated from an Edge result.
 	SuppressionReason string

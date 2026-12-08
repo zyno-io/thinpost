@@ -199,6 +199,14 @@ Schema 52 adds `deliveries.prepared_format` (default 1) and a `NOT VALID` check 
 
 Schema 53 adds a nullable `sender_domains.removed_at` and a `NOT VALID` check that a removed domain is inactive. Both are catalog-only changes (no rewrite, no table scan), and no existing domain changes. Deploy the release to every replica before anyone removes a domain: a replica without it ignores the column and would still list a removed domain, as not verified. Removing a domain does not erase its row, because keys, bounce domains and tracking domains refer to it; see [Remove a domain](/guide/domains#remove-a-domain). The schema rolls forward only.
 
+## Reply text and wider hard-bounce suppression
+
+Schema 54 adds a nullable `delivery_attempts.smtp_text` and a nullable `suppressions.expires_at`, each with a `NOT VALID` check. Both are catalog-only changes (no rewrite, no table scan), and no existing row changes. The schema rolls forward only.
+
+- **Reply text** is recorded only from an upgraded edge. An older edge never sends it, so attempts from it have none, and either order of upgrading control and edge is safe. A result replayed after a lost session has no text.
+- **Suppression is wider from the first control replica** that runs the release, with no backfill: `5.1.3`, `5.1.6`, `5.2.1` and a bare `550` now create entries, so expect more `hard_bounce` suppressions soon after the upgrade. Every entry except `5.1.1`, `5.1.10` and `5.1.3` expires after 30 days, and a bare `550` needs the reply text, so it takes effect only once the edge is upgraded too. See [Suppressions](/guide/suppressions#where-entries-come-from).
+- **Deploy the release to every control replica**: a replica without it ignores `expires_at` and would treat an expired entry as active.
+
 ## Upgrading the edge
 
 The edge release is independent. Its Deployment uses `Recreate`, so an upgrade stops the old pod and starts a new one, and sending pauses briefly. Bounce senders retry. The control plane reconnects and the edge replays any results it has not had acknowledged.

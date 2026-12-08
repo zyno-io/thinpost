@@ -24,14 +24,28 @@ Each entry has a **reason** and an **origin**.
 
 | Reason | Added when | Origin |
 | --- | --- | --- |
-| `hard_bounce` | A recipient's server rejects `RCPT TO` with a 5xx whose enhanced status code is `5.1.1` or `5.1.10` (unknown user). Added in the same transaction that records the result. | `recipient` |
+| `hard_bounce` | A recipient's server rejects `RCPT TO` permanently in a way that says the mailbox does not exist or cannot receive (see below). Added in the same transaction that records the result. Some entries expire after 30 days. | `recipient` |
 | `spam_complaint` | An accepted feedback-loop report names the delivery (see below). | `recipient` |
 | `unsubscribe` | The recipient uses one-click unsubscribe ([tracking](/guide/tracking#one-click-unsubscribe)). | `recipient` |
 | `manual` | An administrator or the provider suppression API adds it. | `console` or `api` |
 
-Automatic hard-bounce suppression is conservative. Nothing is added for `MAIL FROM` or `DATA` rejections (IP blocks, content), 4xx replies, a missing or unusual enhanced code (such as `550 5.5.0`), `null_mx`, `domain_not_found`, or an unverified bounce receipt. Only the code and stage are kept, never the reply text. A DSN-based bounce path is not built yet.
+Automatic hard-bounce suppression only considers a 5xx rejection of `RCPT TO` and has two tiers, by the enhanced status code:
 
-A recipient-originated entry **replaces a weaker one**, in this order of strength: `spam_complaint`, `unsubscribe`, `hard_bounce`, `manual`. A later unsubscribe from a different message suppresses the address again. A repeated report changes nothing but a counter, so a replayed old report never restores a suppression an operator removed.
+| Rejection | Result |
+| --- | --- |
+| `5.1.1`, `5.1.10` or `5.1.3` (no such user, null MX for the recipient, bad address syntax) | Permanent entry |
+| `5.2.1` (mailbox disabled) or `5.1.6` (mailbox moved) | Entry that **expires after 30 days** |
+| A bare `550` with no enhanced status code | Entry that **expires after 30 days**, only if the remote reply text was recorded and does not look like a policy block |
+
+Many servers, notably Exim, answer a policy or reputation rejection with a bare `550`, for example "sender verify failed" or "relay not permitted". To avoid suppressing a recipient for a problem on the sending side, a bare `550` is skipped when its reply text contains a policy word (`sender`, `relay...`, `prohibit...`, `polic...`, `block...`, `block list`, `blacklist...`, `black list`, `blocklist...`, `listed`, `spam...`, `reputation`, `rbl`, `dnsbl`, `dmarc`, `spf`, `dkim`, `rate`, `limit...`, `deny`, `denied`, `refused`, `helo`, `ehlo`, `ptr`, `rdns`, `reverse`, `dynamic`, `not allowed`, `not permitted`, or any word containing `auth` or `verif`). If the text carries an enhanced status code somewhere other than the start, such as `550 Message rejected (5.7.1)`, that code decides instead: only a `5.x.x` code from the table above suppresses, and the policy words are not consulted and when no reply text was recorded (an older Edge, or a result replayed after a connection loss). The reply text is read only for this check, and it can only prevent a suppression.
+
+Nothing else is added: not `MAIL FROM` or `DATA` rejections (IP blocks, content), 4xx replies, other `5.1.x` codes, any `5.7.x` code, `5.2.2` (mailbox full), other bare 5xx codes, `null_mx`, `domain_not_found`, or an unverified bounce receipt. A DSN-based bounce path is not built yet.
+
+An expiring entry shows **Expires** with its date in the console and `expires_at` in the admin API. A new qualifying bounce while it is active extends the expiry (never shortens it). Once the time passes the entry counts as absent everywhere: it is not listed or searched, it is not counted, it is not returned by the Postmark or Resend APIs, and it no longer blocks sends. An expired row is not purged immediately; the next write for that address replaces it. Entries of every other kind never expire.
+
+Adding an address in the console while it has an active expiring entry makes it a permanent `manual` entry and reports it as added; the expiry is removed. The same add through the provider-compatible API reports the address as existing and leaves the entry as it is. Without that, a permanent bounce for the same address replaces a `manual` or expiring entry, and an expiring bounce never replaces a `manual`, permanent `hard_bounce`, `spam_complaint` or `unsubscribe` entry. A `spam_complaint` or `unsubscribe` replaces an expiring `hard_bounce`.
+
+A recipient-originated entry **replaces a weaker one**, in this order of strength: `spam_complaint`, `unsubscribe`, permanent `hard_bounce`, `manual`, expiring `hard_bounce` (the exceptions are listed above). A later unsubscribe from a different message suppresses the address again. A repeated report changes nothing but a counter, so a replayed old report never restores a suppression an operator removed.
 
 ## Managing the list
 

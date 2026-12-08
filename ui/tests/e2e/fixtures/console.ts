@@ -363,7 +363,10 @@ export async function installMocks(page: Page, options: MockOptions = {}) {
             const entries = [
                 { id: '91'.repeat(16), address: 'bounced.user@example.org', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-05T09:30:00Z', source_message_id: MSG_PLAIN },
                 { id: '92'.repeat(16), address: 'unsubscribed@example.net', reason: 'unsubscribe', origin: 'recipient', created_at: '2026-10-04T09:30:00Z' },
-                { id: '93'.repeat(16), address: 'blocked.by.operator@a-very-long-domain-name.example.com', reason: 'manual', origin: 'console', created_at: '2026-10-03T09:30:00Z' }
+                { id: '93'.repeat(16), address: 'blocked.by.operator@a-very-long-domain-name.example.com', reason: 'manual', origin: 'console', created_at: '2026-10-03T09:30:00Z' },
+                // An automatic hard bounce of the weaker kind (5.2.1, 5.1.6, a bare 550) lapses 30 days after the latest bounce.
+                { id: '94'.repeat(16), address: 'mailbox.moved@example.org', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-02T09:30:00Z', expires_at: new Date(Date.now() + 12 * 86_400_000).toISOString() },
+                { id: '95'.repeat(16), address: 'no.such.user@example.net', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-01T09:30:00Z' }
             ];
             if (rest === '/suppressions' && method === 'GET') return json(route, { suppressions: entries });
             if (rest === '/suppressions/search' && method === 'POST') {
@@ -399,10 +402,13 @@ export async function installMocks(page: Page, options: MockOptions = {}) {
                                   retry_attempts: 2,
                                   next_attempt_at: new Date(Date.now() + 35 * 60_000).toISOString(),
                                   last_completed_outcome: 'rejected',
-                                  last_smtp_code: 451
+                                  last_smtp_code: 451,
+                                  // Long enough (about 200 characters) to exercise the ellipsis in the Last result cell.
+                                  last_smtp_text:
+                                      '4.7.1 Greylisted, see https://greylist.example.net/help: this recipient is temporarily deferred by the mail server at mx1.example.net [192.0.2.25]; please retry delivery later, no action is needed on your side.'
                               }
                             : seed.failed_count
-                              ? { id: DELIVERY_A, recipient_index: 0, recipient: seed.recipients?.[0], state: 'failed', retry_attempts: 1, last_completed_outcome: 'rejected', last_smtp_code: 550 }
+                              ? { id: DELIVERY_A, recipient_index: 0, recipient: seed.recipients?.[0], state: 'failed', retry_attempts: 1, last_completed_outcome: 'rejected', last_smtp_code: 550, last_smtp_text: '5.1.1 <patient@example.org>: Recipient address rejected: User unknown in virtual mailbox table' }
                               : {
                                     id: DELIVERY_A,
                                     recipient_index: 0,

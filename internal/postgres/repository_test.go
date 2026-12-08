@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -2254,6 +2255,46 @@ func TestPostgresAcceptanceIntegration(t *testing.T) {
 		var audits int
 		if err = db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE app_id=$1 AND action='message.view'`, app).Scan(&audits); err != nil || audits != 0 {
 			t.Fatal("retry detail access must not be audited", audits, err)
+		}
+	})
+	t.Run("operator delivery detail carries the reply text of the last attempt", func(t *testing.T) {
+		const app = "f2000000000000000000000000000001"
+		const message = "f2000000000000000000000000000002"
+		const rejected = "f2000000000000000000000000000003"
+		const accepted = "f2000000000000000000000000000004"
+		const oldEdge = "f2000000000000000000000000000005"
+		for _, statement := range []struct {
+			query string
+			args  []any
+		}{
+			{`INSERT INTO apps(id,name) VALUES ($1,'reply text')`, []any{app}},
+			{`INSERT INTO messages(id,app_id,object_key,enhanced_protection,state) VALUES ($1,$2,'source/reply-text',false,'prepared')`, []any{message, app}},
+			{`INSERT INTO deliveries(id,message_id,recipient_index,final_object_key,state) VALUES
+				($1,$4,0,'final/reply-rejected','failed'),($2,$4,1,'final/reply-accepted','accepted'),($3,$4,2,'final/reply-old','failed')`, []any{rejected, accepted, oldEdge, message}},
+			{`INSERT INTO delivery_attempts(id,delivery_id,worker_id,epoch,state,outcome,smtp_code,smtp_text,started_at,finished_at) VALUES
+				('f2000000000000000000000000000010',$1,'worker',1,'completed','rejected',450,'4.2.0 earlier text','2026-01-01T00:00:00Z','2026-01-01T00:01:00Z'),
+				('f2000000000000000000000000000011',$1,'worker',1,'completed','rejected',550,'5.1.1 <user@example.com> no such user','2026-01-02T00:00:00Z','2026-01-02T00:01:00Z'),
+				('f2000000000000000000000000000012',$2,'worker',1,'completed','accepted',250,NULL,'2026-01-01T00:00:00Z','2026-01-01T00:01:00Z'),
+				('f2000000000000000000000000000013',$3,'worker',1,'completed','rejected',550,NULL,'2026-01-01T00:00:00Z','2026-01-01T00:01:00Z')`, []any{rejected, accepted, oldEdge}},
+		} {
+			if _, err := db.ExecContext(ctx, statement.query, statement.args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		detail, err := repo.GetMessage(ctx, "operator", app, message)
+		if err != nil || len(detail.Deliveries) != 3 {
+			t.Fatalf("delivery detail: %+v: %v", detail, err)
+		}
+		first, second, third := detail.Deliveries[0], detail.Deliveries[1], detail.Deliveries[2]
+		if first.LastSMTPText == nil || *first.LastSMTPText != "5.1.1 <user@example.com> no such user" || first.LastSMTPCode == nil || *first.LastSMTPCode != 550 {
+			t.Fatalf("rejected delivery: %+v", first)
+		}
+		if second.LastSMTPText != nil || third.LastSMTPText != nil {
+			t.Fatalf("a delivery without stored text shows some: %+v %+v", second, third)
+		}
+		raw, _ := json.Marshal(second)
+		if strings.Contains(string(raw), "last_smtp_text") {
+			t.Fatalf("the field is not omitted: %s", raw)
 		}
 	})
 }

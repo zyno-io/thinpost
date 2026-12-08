@@ -695,6 +695,32 @@ func TestDevelopmentMailPipelineWithPostgres(t *testing.T) {
 	if err = db.QueryRowContext(ctx, `SELECT count(*) FROM webhook_deliveries WHERE subscription_id=$1 AND state='delivered'`, hookID).Scan(&delivered); err != nil || delivered != 3 {
 		t.Fatal("attempt webhooks not durably delivered", delivered, err)
 	}
+	// The remote reply text is stored with each failed attempt, never with the
+	// accepted one, and reaches no webhook row.
+	textRows, err := db.QueryContext(ctx, `SELECT outcome,smtp_text FROM delivery_attempts WHERE delivery_id IN (SELECT id FROM deliveries WHERE message_id=$1) AND state='completed' ORDER BY started_at,id`, committedMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for textRows.Next() {
+		var outcome string
+		var text sql.NullString
+		if err = textRows.Scan(&outcome, &text); err != nil {
+			t.Fatal(err)
+		}
+		texts = append(texts, outcome+"="+text.String)
+	}
+	if err = textRows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	textRows.Close()
+	if fmt.Sprint(texts) != "[route_rejected=endpoint unavailable rejected=temporary failure accepted=]" {
+		t.Fatal("stored reply texts", texts)
+	}
+	var leaked bool
+	if err = db.QueryRowContext(ctx, `SELECT COALESCE(bool_or(t ~ '(endpoint unavailable|temporary failure)'),false) FROM (SELECT to_jsonb(e)::text AS t FROM webhook_events e UNION ALL SELECT to_jsonb(d)::text FROM webhook_deliveries d UNION ALL SELECT to_jsonb(w)::text FROM webhook_attempts w) x`).Scan(&leaked); err != nil || leaked {
+		t.Fatal("reply text reached a webhook row", leaked, err)
+	}
 	local, _, ok := strings.Cut(start.EnvelopeFrom, "@")
 	if !ok || !strings.HasPrefix(local, "b+") {
 		t.Fatal("invalid bounce address")

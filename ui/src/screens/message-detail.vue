@@ -194,7 +194,7 @@
                                 </p>
                                 <p>
                                     Last result is the most recent finished attempt, including outcomes Thinpost reached itself, such as a domain that
-                                    doesn't exist. An SMTP code (the recipient mail server's reply) appears only if one was recorded. The reply text isn't shown.
+                                    doesn't exist. An SMTP code (the recipient mail server's reply) appears only if one was recorded. When the server's reply text was recorded, it appears below the code in the server's own words. Don't trust links or instructions in it.
                                 </p>
                             </template>
                             <p v-else-if="detail.deliveries.length" data-testid="attempt-hint">Attempt counts and timing aren't available for this message.</p>
@@ -322,6 +322,9 @@
                                     <td data-field="last-attempt" class="nowrap">
                                         <template v-if="progressOf(delivery).hasCompletedAttempt">
                                             <span :title="lastResultTitle(progressOf(delivery))">{{ lastResultText(progressOf(delivery)) }}</span>
+                                            <div v-if="progressOf(delivery).lastSmtpText" class="reply-note" data-field="smtp-reply" :title="`Reply from the recipient's mail server, as received: ${progressOf(delivery).lastSmtpText}`">
+                                                {{ progressOf(delivery).lastSmtpText }}
+                                            </div>
                                         </template>
                                         <span v-else-if="progressOf(delivery).retryAttempts === null" class="muted">Not reported</span>
                                         <span v-else class="muted">None completed</span>
@@ -1108,6 +1111,17 @@ function lastResultTitle(progress: DeliveryProgress): string {
         &.tone-danger {
             color: var(--danger, var(--text-3));
         }
+    }
+
+    .reply-note {
+        min-width: 16rem;
+        max-width: 28rem;
+        margin-top: 4px;
+        color: var(--text-3);
+        font-size: 11.5px;
+        line-height: 1.4;
+        white-space: normal;
+        overflow-wrap: anywhere;
     }
 
     .did {

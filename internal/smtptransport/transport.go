@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/zyno-io/thinpost/internal/smtpreply"
 )
 
 type Outcome int
@@ -25,17 +27,29 @@ type Outcome int
 // envelope has been presented. It does not establish recipient failure.
 var ErrRouteRejected = errors.New("SMTP route rejected connection setup")
 
-// ReplyError reports a 4xx/5xx SMTP reply by stage and code only. Remote reply
-// text often echoes the recipient, so it is deliberately never retained.
+// ReplyError reports a 4xx/5xx SMTP reply. Its Error() names the stage and code
+// only: remote reply text often echoes the recipient. The cleaned text is kept
+// for Text() alone and is withheld from every fmt verb.
 type ReplyError struct {
 	Stage string
 	Code  int
 	// Route marks a reply to connection setup, before any envelope.
 	Route bool
 	// Enhanced is the RFC 3463 status code (digits only) parsed from the start
-	// of the reply text, or empty. The rest of the text is discarded.
+	// of the reply text, or empty.
 	Enhanced string
+	// text is the reply text after smtpreply.Reduce, never the raw wording.
+	text string
 }
+
+// Text returns the cleaned reply text (printable ASCII, at most
+// smtpreply.MaxBytes bytes), or "" when nothing was left. It is the remote
+// server's wording: callers must never log it or put it into an error.
+func (e *ReplyError) Text() string { return e.text }
+
+// Format prints the same stage-and-code string for every verb, so %v, %+v,
+// %#v, %s and %q can never reach the unexported text.
+func (e ReplyError) Format(f fmt.State, _ rune) { _, _ = io.WriteString(f, e.Error()) }
 
 // ParseEnhanced extracts an RFC 3463 enhanced status code from the start of a
 // reply's text. It returns "" unless the text begins with class.subject.detail
@@ -190,7 +204,7 @@ func Send(ctx context.Context, conn net.Conn, req Request) (Outcome, error) {
 func stageFailure(stage string, err error, route bool) error {
 	var reply *textproto.Error
 	if errors.As(err, &reply) && reply.Code >= 400 && reply.Code <= 599 {
-		return &ReplyError{Stage: stage, Code: reply.Code, Route: route, Enhanced: ParseEnhanced(reply.Code, reply.Msg)}
+		return &ReplyError{Stage: stage, Code: reply.Code, Route: route, Enhanced: ParseEnhanced(reply.Code, reply.Msg), text: smtpreply.Reduce(reply.Msg)}
 	}
 	return &stageError{stage: stage, cause: err}
 }

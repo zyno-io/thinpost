@@ -214,6 +214,11 @@ type DeliverySummary struct {
 	NextAttemptAt        *time.Time `json:"next_attempt_at,omitempty"`
 	LastCompletedOutcome *string    `json:"last_completed_outcome,omitempty"`
 	LastSMTPCode         *int       `json:"last_smtp_code,omitempty"`
+	// LastSMTPText is the remote server's reply text for LastSMTPCode, cleaned
+	// (printable ASCII, at most 256 bytes). It is the remote's own wording and
+	// can echo addresses: absent for an accepted attempt, an attempt with no
+	// reply, an older Edge and a replayed result. Never log it.
+	LastSMTPText *string `json:"last_smtp_text,omitempty"`
 	// Recipient is the envelope address for RecipientIndex; absent for
 	// messages accepted before recipients were recorded.
 	Recipient *string `json:"recipient,omitempty"`

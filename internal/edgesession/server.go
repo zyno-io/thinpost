@@ -810,6 +810,10 @@ func stageValue(s string) controlv1.SmtpStage {
 	}
 	return controlv1.SmtpStage_SMTP_STAGE_UNSPECIFIED
 }
+
+// sameResult compares identity and outcome. smtp_text is deliberately left
+// out: a result replayed from the journal has none, and control stores its own
+// cleaned copy, so text is never part of a result's identity.
 func sameResult(a, b *controlv1.DeliveryResult) bool {
 	return a.AttemptId == b.AttemptId && a.DeliveryId == b.DeliveryId && a.Epoch == b.Epoch && a.Outcome == b.Outcome && a.SmtpCode == b.SmtpCode && a.SmtpStage == b.SmtpStage && a.SmtpEnhanced == b.SmtpEnhanced
 }

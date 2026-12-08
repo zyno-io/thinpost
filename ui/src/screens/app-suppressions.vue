@@ -102,6 +102,7 @@
                                 </th>
                                 <td class="nowrap">
                                     <span class="tag" :class="tagClass(reasonLabel(row.reason).tone)">{{ reasonLabel(row.reason).label }}</span>
+                                    <div v-if="expiryOf(row)" class="expiry" data-field="expires" :title="`Removed automatically after ${formatDateTime(expiryOf(row)!)}`">Expires {{ formatDate(expiryOf(row)!) }}</div>
                                 </td>
                                 <td class="nowrap">{{ originLabel(row.origin) }}</td>
                                 <td class="nowrap">
@@ -150,7 +151,7 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { apiErrorStatus, describeApiError, InvalidResponseError, type ApiErrorDescription } from '@/api-errors';
 import { useAppContext } from '@/app-context';
 import { authState } from '@/auth';
-import { formatDateTime, shortId } from '@/format';
+import { formatDate, formatDateTime, shortId } from '@/format';
 import { SEARCH_DEBOUNCE_MS } from '@/message-search';
 import { DefaultApi, type Suppression } from '@/openapi-client-generated';
 import ApiErrorNotice from '@/shared/components/api-error-notice.vue';
@@ -159,7 +160,7 @@ import Loader from '@/shared/components/loader.vue';
 import SuppressionAddModal from '@/shared/components/suppression-add-modal.vue';
 import { tagClass } from '@/states';
 import { savedSuppressionSearch, saveSuppressionSearch } from '@/suppression-search-store';
-import { originLabel, parseSuppressionQuery, reasonLabel, SEARCH_MAX_LENGTH, SUPPRESSION_REASONS, type SuppressionReason } from '@/suppressions';
+import { expiryOf, originLabel, parseSuppressionQuery, reasonLabel, SEARCH_MAX_LENGTH, SUPPRESSION_REASONS, type SuppressionReason } from '@/suppressions';
 
 const PAGE_SIZE = 50;
 const MAX_DELETE = 100;
@@ -534,6 +535,12 @@ async function removeRows(chosen: Suppression[]) {
 
 .check {
     width: 1%;
+}
+
+.expiry {
+    margin-top: 2px;
+    color: var(--text-3);
+    font-size: 11.5px;
 }
 
 .nowrap {

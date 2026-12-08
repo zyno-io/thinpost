@@ -231,7 +231,7 @@ test('suppression search keeps terms out of the address bar and sends them only 
     const requests = recordRequests(page);
     await openSignedIn(page, `/apps/${APP_ID}/suppressions`);
     const startUrl = page.url();
-    await expect(page.getByRole('row')).toHaveCount(4);
+    await expect(page.getByRole('row')).toHaveCount(6);
     const input = page.getByRole('searchbox', { name: 'Search suppressions' });
     await input.fill('zzsecretterm@');
     await input.press('Enter');
