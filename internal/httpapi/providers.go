@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -48,6 +49,7 @@ type sendGridInput struct {
 		Bcc     *[]gridAddress  `json:"bcc"`
 		From    json.RawMessage `json:"from"`
 		Subject json.RawMessage `json:"subject"`
+		Headers json.RawMessage `json:"headers"`
 	} `json:"personalizations"`
 	Subject string `json:"subject"`
 	Content []struct {
@@ -101,12 +103,14 @@ func decodeSendGrid(r *http.Request, lim limits) ([]submission.Message, error) {
 			return nil, submission.ErrInvalidMessage
 		}
 	}
+	// Headers apply per personalization: the message-level pairs and the
+	// personalization's own are combined (a name in both is refused as a
+	// duplicate) into a fresh Headers slice for each item. msg stays header-free
+	// so items never share a slice.
+	var pairs []headerPair
 	if len(input.Headers) > 0 {
-		pairs, err := objectHeaders(input.Headers)
-		if err == nil {
-			err = applyPassthroughHeaders(&msg, pairs)
-		}
-		if err != nil {
+		var err error
+		if pairs, err = objectHeaders(input.Headers); err != nil {
 			return nil, err
 		}
 	}
@@ -157,6 +161,19 @@ func decodeSendGrid(r *http.Request, lim limits) ([]submission.Message, error) {
 			}
 			for _, address := range *list.addresses {
 				*list.target = append(*list.target, address.String())
+			}
+		}
+		itemPairs := pairs
+		if len(personalization.Headers) > 0 {
+			own, err := objectHeaders(personalization.Headers)
+			if err != nil {
+				return nil, err
+			}
+			itemPairs = append(append(make([]headerPair, 0, len(pairs)+len(own)), pairs...), own...)
+		}
+		if len(itemPairs) > 0 {
+			if err := applyHeaders(&item, itemPairs); err != nil {
+				return nil, err
 			}
 		}
 		messages = append(messages, item)
@@ -281,13 +298,16 @@ func decodeMailgun(r *http.Request, lim limits) (submission.Message, error) {
 	default:
 		return submission.Message{}, submission.ErrInvalidMessage
 	}
-	var passthrough []headerPair
+	var headerPairs []headerPair
 	for k, v := range values {
-		if name := strings.TrimPrefix(k, "h:"); name != k && isPassthroughHeader(name) {
+		if name := strings.TrimPrefix(k, "h:"); name != k {
 			if len(v) != 1 || !utf8.ValidString(v[0]) {
 				return submission.Message{}, submission.ErrInvalidMessage
 			}
-			passthrough = append(passthrough, headerPair{k[len("h:"):], v[0]})
+			if len(headerPairs) >= submission.MaxCustomHeaders {
+				return submission.Message{}, submission.ErrTooManyHeaders
+			}
+			headerPairs = append(headerPairs, headerPair{name, v[0]})
 			delete(values, k)
 			continue
 		}
@@ -361,8 +381,10 @@ func decodeMailgun(r *http.Request, lim limits) (submission.Message, error) {
 		}
 	}
 	message := submission.Message{From: values.Get("from"), To: recipients, Cc: ccRecipients, Bcc: bccRecipients, Subject: values.Get("subject"), Text: values.Get("text"), HTML: values.Get("html"), EnhancedProtection: enhancedProtection, Attachments: attachments}
-	if len(passthrough) > 0 {
-		if err := applyPassthroughHeaders(&message, passthrough); err != nil {
+	if len(headerPairs) > 0 {
+		// Map order is random; sort so the same request always fails the same way.
+		sort.Slice(headerPairs, func(i, j int) bool { return headerPairs[i].name < headerPairs[j].name })
+		if err := applyHeaders(&message, headerPairs); err != nil {
 			return submission.Message{}, err
 		}
 	}

@@ -171,6 +171,14 @@ func Build(input submission.Message, options Options) ([]byte, error) {
 		fmt.Fprintf(&message, "%s: %s\r\n", h[0], h[1])
 	}
 	message.WriteString(references)
+	// Custom headers are already canonical and validated; the guard repeats the
+	// line and byte rules as defense in depth.
+	for _, h := range input.Headers {
+		if strings.ContainsAny(h.Name, "\r\n:") || strings.ContainsAny(h.Value, "\r\n") || len(h.Name)+2+len(h.Value) > 998 {
+			return nil, errors.New("invalid or oversized header")
+		}
+		fmt.Fprintf(&message, "%s: %s\r\n", h.Name, h.Value)
+	}
 	if len(input.Attachments) > 0 {
 		if err = writeAttachments(&message, input); err != nil {
 			return nil, err
@@ -205,9 +213,15 @@ func Build(input submission.Message, options Options) ([]byte, error) {
 		}
 	}
 	var signed bytes.Buffer
-	err = dkim.Sign(&signed, bytes.NewReader(message.Bytes()), &dkim.SignOptions{Domain: strings.ToLower(options.SigningDomain), Selector: options.Selector, Signer: options.Signer, Hash: crypto.SHA256, HeaderCanonicalization: dkim.CanonicalizationRelaxed, BodyCanonicalization: dkim.CanonicalizationRelaxed})
+	err = dkim.Sign(&signed, bytes.NewReader(message.Bytes()), &dkim.SignOptions{Domain: strings.ToLower(options.SigningDomain), Selector: options.Selector, Signer: options.Signer, Hash: crypto.SHA256, HeaderCanonicalization: dkim.CanonicalizationRelaxed, BodyCanonicalization: dkim.CanonicalizationRelaxed, HeaderKeys: signedHeaderKeys(message.Bytes())})
 	if err != nil {
 		return nil, fmt.Errorf("sign message: %w", err)
+	}
+	// The signer writes h= unfolded and names every header, so a long header
+	// list could push the signature past the line limit. Everything the signer
+	// added precedes the original message.
+	if err := checkSignatureLines(signed.Bytes()[:signed.Len()-message.Len()]); err != nil {
+		return nil, err
 	}
 	if len(options.Received) == 0 {
 		return signed.Bytes(), nil
@@ -227,6 +241,48 @@ func Build(input submission.Message, options Options) ([]byte, error) {
 	}
 	out := make([]byte, 0, len(options.Received)+len(sig))
 	return append(append(append(out, sig[:end]...), options.Received...), sig[end:]...), nil
+}
+
+// signedHeaderKeys names every top-level header field in order, then From once
+// more. The extra From oversigns it (RFC 6376 section 8.15): a From added
+// later breaks the signature instead of being shown by a client, as on the
+// SMTP route (rawmime signOptions).
+func signedHeaderKeys(data []byte) []string {
+	var keys []string
+	for len(data) > 0 {
+		line := data
+		if i := bytes.Index(data, []byte("\r\n")); i >= 0 {
+			line, data = data[:i], data[i+2:]
+		} else {
+			data = nil
+		}
+		if len(line) == 0 {
+			break
+		}
+		if line[0] == ' ' || line[0] == '\t' {
+			continue
+		}
+		if i := bytes.IndexByte(line, ':'); i > 0 {
+			keys = append(keys, string(line[:i]))
+		}
+	}
+	return append(keys, "From")
+}
+
+// checkSignatureLines refuses a DKIM-Signature with a line over 998 bytes.
+func checkSignatureLines(sig []byte) error {
+	for len(sig) > 0 {
+		line := sig
+		if i := bytes.Index(sig, []byte("\r\n")); i >= 0 {
+			line, sig = sig[:i], sig[i+2:]
+		} else {
+			sig = nil
+		}
+		if len(line) > 998 {
+			return errors.New("sign message: signature line too long")
+		}
+	}
+	return nil
 }
 
 // writeAttachments emits mixed -> alternative -> related as needed. Inline

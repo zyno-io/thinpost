@@ -52,7 +52,7 @@ func (s *Server) resendBatch(w http.ResponseWriter, r *http.Request, app submiss
 		item.Body = io.NopCloser(bytes.NewReader(entry))
 		message, err := decodeResend(item, s.batchLimits())
 		if err != nil {
-			fail(w, "resend", http.StatusBadRequest, "invalid or unsupported batch message")
+			fail(w, "resend", http.StatusBadRequest, headerMessage(err, "invalid or unsupported batch message"))
 			return
 		}
 		message.EnhancedProtection = message.EnhancedProtection || flag
@@ -70,7 +70,7 @@ func (s *Server) resendBatch(w http.ResponseWriter, r *http.Request, app submiss
 		case errors.Is(err, submission.ErrInvalidKey):
 			fail(w, "resend", http.StatusUnauthorized, "invalid API key")
 		case errors.Is(err, submission.ErrInvalidMessage):
-			fail(w, "resend", http.StatusBadRequest, "invalid or unauthorized batch")
+			fail(w, "resend", http.StatusBadRequest, headerMessage(err, "invalid or unauthorized batch"))
 		case errors.Is(err, submission.ErrIdempotencyConflict):
 			fail(w, "resend", http.StatusConflict, "idempotency conflict")
 		case errors.Is(err, submission.ErrQuotaExceeded), errors.Is(err, submission.ErrBacklogExceeded), errors.Is(err, submission.ErrRateLimited):

@@ -207,6 +207,10 @@ Schema 54 adds a nullable `delivery_attempts.smtp_text` and a nullable `suppress
 - **Suppression is wider from the first control replica** that runs the release, with no backfill: `5.1.3`, `5.1.6`, `5.2.1` and a bare `550` now create entries, so expect more `hard_bounce` suppressions soon after the upgrade. Every entry except `5.1.1`, `5.1.10` and `5.1.3` expires after 30 days, and a bare `550` needs the reply text, so it takes effect only once the edge is upgraded too. See [Suppressions](/guide/suppressions#where-entries-come-from).
 - **Deploy the release to every control replica**: a replica without it ignores `expires_at` and would treat an expired entry as active.
 
+## Custom headers on the HTTP APIs
+
+The HTTP send routes now accept any header that is not reserved, instead of five named ones (see [custom headers](/reference/compatibility/#custom-headers)); a SendGrid personalization can also carry `headers`. There is no schema change. A message accepted with custom headers can't be read by a control replica without the release, which refuses it rather than sending it without them. While old and new replicas run together, such a message can be delayed: preparation is retried within minutes, but a delivery attempt that reaches an old replica is retried after the SMTP retry delay (30 minutes by default) and uses up one attempt, an unsubscribe forward that an old replica claims fails for good, and a console read of the message fails on an old replica. An old replica also answers 400 to a request that carries such headers, so a Resend retry with the same idempotency key that lands on one is refused. Finish the rollout promptly, and do not roll back past this release once apps send them.
+
 ## Upgrading the edge
 
 The edge release is independent. Its Deployment uses `Recreate`, so an upgrade stops the old pod and starts a new one, and sending pauses briefly. Bounce senders retry. The control plane reconnects and the edge replays any results it has not had acknowledged.

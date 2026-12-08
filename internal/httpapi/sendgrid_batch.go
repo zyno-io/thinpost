@@ -36,7 +36,7 @@ func (s *Server) sendGridBatch(w http.ResponseWriter, r *http.Request, app submi
 		case errors.Is(err, submission.ErrInvalidKey):
 			fail(w, "sendgrid", http.StatusUnauthorized, "invalid API key")
 		case errors.Is(err, submission.ErrInvalidMessage):
-			fail(w, "sendgrid", http.StatusBadRequest, "invalid or unauthorized message")
+			fail(w, "sendgrid", http.StatusBadRequest, headerMessage(err, "invalid or unauthorized message"))
 		case errors.Is(err, submission.ErrQuotaExceeded), errors.Is(err, submission.ErrBacklogExceeded), errors.Is(err, submission.ErrRateLimited):
 			fail(w, "sendgrid", http.StatusTooManyRequests, "batch quota exceeded")
 		default:

@@ -308,6 +308,32 @@ test('SDKs send Reply-To as a custom header', async () => {
   }
 });
 
+test('SDKs send custom headers', async () => {
+  const before = (await records()).length;
+  const postmarkClient = new postmark.ServerClient('fixture-key', { useHttps: false, requestHost: base.host });
+  await postmarkClient.sendEmail({ From: 'sender@example.com', To: 'recipient@example.net', Subject: 'custom headers postmark', TextBody: 'fixture body', Headers: [{ Name: 'Importance', Value: 'High' }, { Name: 'X-Priority', Value: '1' }, { Name: 'X-MSMail-Priority', Value: 'High' }] });
+  const resendClient = new Resend('fixture-key', { baseUrl: base.origin });
+  const sent = await resendClient.emails.send({ from: 'sender@example.com', to: ['recipient@example.net'], subject: 'custom headers resend', text: 'fixture body', headers: { 'X-Priority': '1', 'X-MSMail-Priority': 'High', Importance: 'High' } });
+  assert.equal(sent.error, null);
+  sendgrid.setApiKey('fixture-key');
+  sendgrid.client.setDefaultRequest('baseUrl', base.origin);
+  await sendgrid.send({ from: 'sender@example.com', to: 'recipient@example.net', subject: 'custom headers sendgrid', text: 'fixture body', headers: { Importance: 'High', 'X-Priority': '1', 'X-MSMail-Priority': 'High' } });
+  const mailgunClient = new Mailgun(FormData).client({ username: 'api', key: 'fixture-key', url: base.origin });
+  await mailgunClient.messages.create('example.com', { from: 'sender@example.com', to: ['recipient@example.net'], subject: 'custom headers mailgun', text: 'fixture body', 'h:X-MSMail-Priority': 'High', 'h:Importance': 'High', 'h:X-Priority': '1' });
+  const all = await records();
+  assert.equal(all.length, before + 4);
+  for (const name of ['postmark', 'resend', 'sendgrid', 'mailgun']) {
+    const item = bySubject(all, `custom headers ${name}`);
+    assert.deepEqual(item.message.Headers, [{ Name: 'Importance', Value: 'High' }, { Name: 'X-MSMail-Priority', Value: 'High' }, { Name: 'X-Priority', Value: '1' }]);
+  }
+  // Reserved names are refused, and nothing is submitted.
+  await assert.rejects(postmarkClient.sendEmail({ From: 'sender@example.com', To: 'recipient@example.net', Subject: 'reserved postmark', TextBody: 'fixture body', Headers: [{ Name: 'X-PM-Tag', Value: 'a' }] }), error => error.statusCode === 400);
+  await assert.rejects(mailgunClient.messages.create('example.com', { from: 'sender@example.com', to: ['recipient@example.net'], subject: 'reserved mailgun', text: 'fixture body', 'h:X-Mailgun-Variables': '{}' }), error => error.status === 400);
+  const refused = await resendClient.emails.send({ from: 'sender@example.com', to: ['recipient@example.net'], subject: 'reserved resend', text: 'fixture body', headers: { 'X-Thinpost-Hold': 'true' } });
+  assert.ok(refused.error);
+  assert.equal((await records()).length, before + 4);
+});
+
 test('other SDKs report unsupported or unsafe fields without submitting', async () => {
   const beforeCount = (await records()).length;
   const postmarkClient = new postmark.ServerClient('fixture-key', { useHttps: false, requestHost: base.host });

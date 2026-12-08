@@ -291,7 +291,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		fail(w, provider, http.StatusBadRequest, "invalid or unsupported message")
+		fail(w, provider, http.StatusBadRequest, headerMessage(err, "invalid or unsupported message"))
 		return
 	}
 	if provider == "sendgrid" && len(gridMessages) > 1 {
@@ -344,7 +344,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, submission.ErrAllRecipientsSuppressed):
 			postmarkError(w, http.StatusUnprocessableEntity, 406, postmarkInactiveMessage)
 		case errors.Is(err, submission.ErrInvalidMessage):
-			fail(w, provider, http.StatusBadRequest, "invalid or unauthorized message")
+			fail(w, provider, http.StatusBadRequest, headerMessage(err, "invalid or unauthorized message"))
 		case errors.Is(err, submission.ErrIdempotencyConflict):
 			fail(w, provider, http.StatusConflict, "idempotency conflict")
 		case errors.Is(err, submission.ErrQuotaExceeded):
@@ -626,7 +626,7 @@ func decodePostmark(r *http.Request, lim limits) (submission.Message, string, er
 	if len(input.Headers) > 0 {
 		pairs, headerErr := postmarkHeaders(input.Headers)
 		if headerErr == nil {
-			headerErr = applyPassthroughHeaders(&message, pairs)
+			headerErr = applyHeaders(&message, pairs)
 		}
 		if headerErr != nil {
 			return submission.Message{}, "", headerErr
@@ -699,7 +699,7 @@ func decodeResend(r *http.Request, lim limits) (submission.Message, error) {
 	if len(input.Headers) > 0 {
 		pairs, err := objectHeaders(input.Headers)
 		if err == nil {
-			err = applyPassthroughHeaders(&message, pairs)
+			err = applyHeaders(&message, pairs)
 		}
 		if err != nil {
 			return submission.Message{}, err

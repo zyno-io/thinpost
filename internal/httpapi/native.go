@@ -119,7 +119,7 @@ func decodeNative(data []byte, lim limits, keys map[string]bool) (submission.Mes
 				return submission.Message{}, opts, submission.ErrInvalidRequest
 			}
 		}
-		if err := applyPassthroughHeaders(&message, pairs); err != nil {
+		if err := applyHeaders(&message, pairs); err != nil {
 			return submission.Message{}, opts, submission.ErrInvalidRequest
 		}
 	}

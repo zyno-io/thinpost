@@ -32,7 +32,7 @@ Everything else is 404. There are no retrieve, update, cancel, domain, audience,
 | `text`, `html` | At least one is required. |
 | `reply_to` | A string or an array, at most 10 addresses. |
 | `attachments` | Array, see below. |
-| `headers` | Object of string values, at most five entries, restricted to the [accepted headers](/reference/compatibility/#custom-headers). |
+| `headers` | Object of string values, at most 50 entries, any header that is not [reserved](/reference/compatibility/#custom-headers). |
 
 Any other field is rejected with 400. That includes `tags`, `scheduled_at`, `template` and `react`.
 

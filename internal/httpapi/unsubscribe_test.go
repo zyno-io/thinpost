@@ -87,28 +87,28 @@ func TestListUnsubscribeHeadersPassThroughEveryAdapter(t *testing.T) {
 func TestListUnsubscribeRejectionsEveryAdapter(t *testing.T) {
 	long := "<https://example.com/" + strings.Repeat("a", 2048) + ">"
 	cases := map[string][][2]string{
-		"other header":           {{"X-Custom", "1"}},
-		"other with unsubscribe": {{"List-Unsubscribe", testUnsubscribe}, {"X-Custom", "1"}},
-		"case duplicate":         {{"List-Unsubscribe", testUnsubscribe}, {"LIST-UNSUBSCRIBE", testUnsubscribe}},
-		"post only":              {{"List-Unsubscribe-Post", testPost}},
-		"bad post value":         {{"List-Unsubscribe", testUnsubscribe}, {"List-Unsubscribe-Post", "List-Unsubscribe=one-click"}},
-		"post needs https":       {{"List-Unsubscribe", "<mailto:u@example.com>"}, {"List-Unsubscribe-Post", testPost}},
-		"http scheme":            {{"List-Unsubscribe", "<http://example.com/u>"}},
-		"userinfo":               {{"List-Unsubscribe", "<https://user:pw@example.com/u>"}},
-		"empty userinfo":         {{"List-Unsubscribe", "<https://@example.com/u>"}},
-		"three items":            {{"List-Unsubscribe", "<mailto:a@example.com>, <mailto:b@example.com>, <mailto:c@example.com>"}},
-		"no brackets":            {{"List-Unsubscribe", "https://example.com/u"}},
-		"https too long":         {{"List-Unsubscribe", long}},
-		"injection":              {{"List-Unsubscribe", "<mailto:a@example.com>\r\nBcc: x@example.net"}},
-		"nul":                    {{"List-Unsubscribe", "<mailto:a@example.com\x00>"}},
-		"line over 998":          {{"List-Unsubscribe", "<mailto:" + strings.Repeat("a", 990) + "@example.com>"}},
-		"empty value":            {{"List-Unsubscribe", ""}},
-		"javascript scheme":      {{"List-Unsubscribe", "<javascript:alert(1)>"}},
-		"non ascii":              {{"List-Unsubscribe", "<https://example.com/é>"}},
-		"trailing garbage":       {{"List-Unsubscribe", "<mailto:a@example.com> junk"}},
-		"https needs host":       {{"List-Unsubscribe", "<https:///path>"}},
-		"unicode folded name":    {{"L\u0130ST-UNSUBSCRIBE", testUnsubscribe}},
-		"post duplicate":         {{"List-Unsubscribe", testUnsubscribe}, {"List-Unsubscribe-Post", testPost}, {"list-unsubscribe-post", testPost}},
+		"reserved header":     {{"Sender", "x@example.net"}},
+		"reserved with unsub": {{"List-Unsubscribe", testUnsubscribe}, {"Sender", "x@example.net"}},
+		"case duplicate":      {{"List-Unsubscribe", testUnsubscribe}, {"LIST-UNSUBSCRIBE", testUnsubscribe}},
+		"post only":           {{"List-Unsubscribe-Post", testPost}},
+		"bad post value":      {{"List-Unsubscribe", testUnsubscribe}, {"List-Unsubscribe-Post", "List-Unsubscribe=one-click"}},
+		"post needs https":    {{"List-Unsubscribe", "<mailto:u@example.com>"}, {"List-Unsubscribe-Post", testPost}},
+		"http scheme":         {{"List-Unsubscribe", "<http://example.com/u>"}},
+		"userinfo":            {{"List-Unsubscribe", "<https://user:pw@example.com/u>"}},
+		"empty userinfo":      {{"List-Unsubscribe", "<https://@example.com/u>"}},
+		"three items":         {{"List-Unsubscribe", "<mailto:a@example.com>, <mailto:b@example.com>, <mailto:c@example.com>"}},
+		"no brackets":         {{"List-Unsubscribe", "https://example.com/u"}},
+		"https too long":      {{"List-Unsubscribe", long}},
+		"injection":           {{"List-Unsubscribe", "<mailto:a@example.com>\r\nBcc: x@example.net"}},
+		"nul":                 {{"List-Unsubscribe", "<mailto:a@example.com\x00>"}},
+		"line over 998":       {{"List-Unsubscribe", "<mailto:" + strings.Repeat("a", 990) + "@example.com>"}},
+		"empty value":         {{"List-Unsubscribe", ""}},
+		"javascript scheme":   {{"List-Unsubscribe", "<javascript:alert(1)>"}},
+		"non ascii":           {{"List-Unsubscribe", "<https://example.com/é>"}},
+		"trailing garbage":    {{"List-Unsubscribe", "<mailto:a@example.com> junk"}},
+		"https needs host":    {{"List-Unsubscribe", "<https:///path>"}},
+		"unicode folded name": {{"L\u0130ST-UNSUBSCRIBE", testUnsubscribe}},
+		"post duplicate":      {{"List-Unsubscribe", testUnsubscribe}, {"List-Unsubscribe-Post", testPost}, {"list-unsubscribe-post", testPost}},
 	}
 	for name, pairs := range cases {
 		for _, provider := range unsubscribeProviders {
@@ -127,7 +127,7 @@ func TestListUnsubscribeRejectionsEveryAdapter(t *testing.T) {
 
 func TestListUnsubscribePostmarkBatchRejectsOnlyBadItem(t *testing.T) {
 	f := &fakeService{app: submission.App{ID: "app-a"}}
-	batch := `[{"From":"sender@example.com","To":"to@example.net","Subject":"a","TextBody":"b","Headers":[{"Name":"X-Custom","Value":"1"}]},{"From":"sender@example.com","To":"to@example.net","Subject":"ok","TextBody":"b","Headers":[{"Name":"List-Unsubscribe","Value":"<mailto:u@example.com>"}]}]`
+	batch := `[{"From":"sender@example.com","To":"to@example.net","Subject":"a","TextBody":"b","Headers":[{"Name":"Sender","Value":"x@example.net"}]},{"From":"sender@example.com","To":"to@example.net","Subject":"ok","TextBody":"b","Headers":[{"Name":"List-Unsubscribe","Value":"<mailto:u@example.com>"}]}]`
 	w := request(t, New(f), "/email/batch", batch, map[string]string{"X-Postmark-Server-Token": "valid-key"})
 	var results []struct{ ErrorCode int }
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &results) != nil || len(results) != 2 || results[0].ErrorCode != 300 || results[1].ErrorCode != 0 || len(f.requests) != 1 || f.requests[0].Message.ListUnsubscribe != "<mailto:u@example.com>" {

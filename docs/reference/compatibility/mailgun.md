@@ -35,14 +35,14 @@ The body is `multipart/form-data` or `application/x-www-form-urlencoded`. Attach
 | `subject` | Required, not blank, exactly once. |
 | `text`, `html` | At least one is required, each at most once. |
 | `h:Reply-To` | Reply addresses, at most 10. |
-| `h:In-Reply-To`, `h:References`, `h:List-Unsubscribe`, `h:List-Unsubscribe-Post` | See [custom headers](/reference/compatibility/#custom-headers). |
+| `h:<Name>` | Any header that is not [reserved](/reference/compatibility/#custom-headers), at most 50, each once. `h:In-Reply-To`, `h:References`, `h:List-Unsubscribe` and `h:List-Unsubscribe-Post` have their own rules there. |
 | `o:require-tls` | `yes`, `true`, `no` or `false`. |
 | `o:skip-verification` | `no` or `false` only. |
 | `o:tracking-opens` | `yes` or `no`. |
 | `o:tracking-clicks` | `htmlonly` or `no`. |
 | `attachment`, `inline` | Multipart file parts, see below. |
 
-Option values are case-insensitive. Any other field is rejected with 400. That includes `template`, `t:*`, `v:*` variables, `h:` headers other than the five above, `recipient-variables`, `message` (raw MIME), `o:tag`, `o:deliverytime`, `o:dkim`, `o:testmode`, `o:tracking`, and every other `o:` option (the supported ones are listed above). The `h:` prefix is matched in lowercase; the header name after it is case-insensitive.
+Option values are case-insensitive. Any other field is rejected with 400. That includes `template`, `t:*`, `v:*` variables, `h:` headers that are reserved (including `h:X-Mailgun-*`), repeated or have an empty name, `recipient-variables`, `message` (raw MIME), `o:tag`, `o:deliverytime`, `o:dkim`, `o:testmode`, `o:tracking`, and every other `o:` option (the supported ones are listed above). The `h:` prefix is matched in lowercase; the header name after it is case-insensitive.
 
 ```bash
 curl --user api:tp_example_key \
@@ -116,7 +116,7 @@ Choose the Mailgun format and handlers written for Mailgun keep working: payload
 ## Deviations
 
 - Only the messages route exists. No batch sending, recipient variables, templates, tags, scheduled delivery, test mode or raw MIME.
-- Only the five `h:` headers above are accepted.
+- `h:` headers are any non-reserved header, at most 50, each once, with ASCII values and no folding. `h:X-Mailgun-*` control headers are rejected, not applied.
 - `o:skip-verification` cannot be enabled.
 - Click tracking supports `htmlonly` and `no` only.
 - Attachments require multipart encoding and the strict part headers above.

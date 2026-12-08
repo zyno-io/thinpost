@@ -10,22 +10,18 @@ import (
 	"github.com/zyno-io/thinpost/internal/submission"
 )
 
-// Header values may contain addresses or tokens: errors here never include
-// them. Only List-Unsubscribe, List-Unsubscribe-Post, In-Reply-To, References
-// and Reply-To are accepted from apps. Cc and Bcc are never accepted as
-// headers: they would add recipients (or, for Bcc, reveal them).
+// Header names and values may contain addresses or tokens: errors here never
+// include them. List-Unsubscribe, List-Unsubscribe-Post, In-Reply-To,
+// References and Reply-To map to typed message fields; every other name is a
+// custom header unless it is reserved (see submission.ReservedHeader).
+// Cc and Bcc are reserved: they would add recipients (or, for Bcc, reveal them).
 type headerPair struct{ name, value string }
 
-// maxPassthroughHeaders is the number of distinct accepted header names.
-const maxPassthroughHeaders = 5
-
-// isPassthroughHeader reports whether name (any case) is an accepted app header.
-func isPassthroughHeader(name string) bool {
-	switch asciiLower(name) {
-	case "list-unsubscribe", "list-unsubscribe-post", "in-reply-to", "references", "reply-to":
-		return true
-	}
-	return false
+// postmarkDropped are names Postmark clients export from a mail library (the
+// postmark gem and Rails send them) and that Thinpost always writes itself. The
+// Postmark route alone drops them silently, before normalization.
+var postmarkDropped = map[string]bool{
+	"message-id": true, "mime-version": true, "date": true, "content-type": true, "content-transfer-encoding": true,
 }
 
 // postmarkHeaders decodes Postmark's Headers:[{Name,Value}] array.
@@ -37,24 +33,37 @@ func postmarkHeaders(raw []byte) ([]headerPair, error) {
 		Name  *string `json:"Name"`
 		Value *string `json:"Value"`
 	}
-	if err := decodeStrictList(raw, &items); err != nil || len(items) > maxPassthroughHeaders {
+	// The cap counts kept pairs below; this bounds the dropped ones too.
+	if err := decodeStrictList(raw, &items); err != nil {
 		return nil, submission.ErrInvalidMessage
+	}
+	if len(items) > 2*submission.MaxCustomHeaders {
+		return nil, submission.ErrTooManyHeaders
 	}
 	pairs := make([]headerPair, 0, len(items))
 	for _, item := range items {
 		if item.Name == nil || item.Value == nil {
 			return nil, submission.ErrInvalidMessage
 		}
+		if postmarkDropped[asciiLower(*item.Name)] {
+			continue
+		}
 		pairs = append(pairs, headerPair{*item.Name, *item.Value})
+	}
+	if len(pairs) > submission.MaxCustomHeaders {
+		return nil, submission.ErrTooManyHeaders
 	}
 	return pairs, nil
 }
 
-// objectHeaders decodes the Resend and SendGrid headers object of strings.
+// objectHeaders decodes the Resend, SendGrid and native headers object of strings.
 func objectHeaders(raw []byte) ([]headerPair, error) {
 	var values map[string]string
-	if err := decodeStrictObject(raw, &values); err != nil || len(values) > maxPassthroughHeaders {
+	if err := decodeStrictObject(raw, &values); err != nil {
 		return nil, submission.ErrInvalidMessage
+	}
+	if len(values) > submission.MaxCustomHeaders {
+		return nil, submission.ErrTooManyHeaders
 	}
 	names := make([]string, 0, len(values))
 	for name := range values {
@@ -66,6 +75,14 @@ func objectHeaders(raw []byte) ([]headerPair, error) {
 		pairs = append(pairs, headerPair{name, values[name]})
 	}
 	return pairs, nil
+}
+
+// headerMessage returns the constant message of a header rejection, or def.
+func headerMessage(err error, def string) string {
+	if msg, ok := submission.HeaderErrorMessage(err); ok {
+		return msg
+	}
+	return def
 }
 
 // asciiLower lowercases an ASCII header name. A name with any non-ASCII byte
@@ -80,13 +97,19 @@ func asciiLower(name string) string {
 	return strings.ToLower(name)
 }
 
-// applyPassthroughHeaders accepts exactly List-Unsubscribe,
-// List-Unsubscribe-Post, In-Reply-To, References and Reply-To
-// (case-insensitive, no duplicates). A Reply-To header together with the
-// provider's own reply field is rejected: adapters set that field first. URI validation happens in submission.Message.Validate; threading
-// values are normalized here so the stored and fingerprinted form is canonical.
-func applyPassthroughHeaders(msg *submission.Message, pairs []headerPair) error {
+// applyHeaders routes List-Unsubscribe, List-Unsubscribe-Post, In-Reply-To,
+// References and Reply-To (case-insensitive, no duplicates) to their typed
+// fields and every other pair to msg.Headers in canonical form. A Reply-To
+// header together with the provider's own reply field is rejected: adapters set
+// that field first. URI validation happens in submission.Message.Validate;
+// threading values are normalized here so the stored and fingerprinted form is
+// canonical. msg.Headers is replaced, never mutated in place.
+func applyHeaders(msg *submission.Message, pairs []headerPair) error {
+	if len(pairs) > submission.MaxCustomHeaders {
+		return submission.ErrTooManyHeaders
+	}
 	var haveList, havePost, haveInReplyTo, haveRefs, haveReplyTo bool
+	var custom []submission.Header
 	for _, pair := range pairs {
 		switch asciiLower(pair.name) {
 		case "list-unsubscribe":
@@ -127,13 +150,23 @@ func applyPassthroughHeaders(msg *submission.Message, pairs []headerPair) error 
 				msg.ReplyTo = addresses
 			}
 		default:
-			return submission.ErrInvalidMessage
+			header, err := submission.NormalizeHeader(pair.name, pair.value)
+			if err != nil {
+				return err
+			}
+			custom = append(custom, header)
 		}
 	}
 	if havePost && !haveList {
 		return submission.ErrInvalidMessage
 	}
-	return nil
+	msg.Headers = submission.CanonicalHeaders(custom)
+	if err := submission.CheckHeaderPolicy(*msg); err != nil {
+		return err
+	}
+	// The size ceilings are read-time checks; run them here too so an
+	// oversized set gets the header-specific message, not admission's generic one.
+	return submission.ValidateHeaders(msg.Headers)
 }
 
 func decodeStrictList(data []byte, target any) error {
