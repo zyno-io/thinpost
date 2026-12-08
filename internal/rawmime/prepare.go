@@ -417,9 +417,15 @@ func dropped(head []byte, f field, in *PrepareInput, dropsSignature bool) bool {
 	return false
 }
 
+// alwaysDropped are fields a client must not set: hidden recipients, trace
+// and receiver verdicts, delivery-loop markers, directives that route bounces
+// or receipts around Thinpost's own handling (Errors-To, Return-Receipt-To),
+// and the RFC 8689 TLS-Required field, which would let a message opt out of
+// TLS policy (transport security is Enhanced Protection's job).
 var alwaysDropped = [...]string{
-	"Bcc", "Resent-Bcc", "Return-Path", "Received",
+	"Bcc", "Resent-Bcc", "Return-Path", "Received", "Received-SPF",
 	"ARC-Seal", "ARC-Message-Signature", "ARC-Authentication-Results", "Authentication-Results",
+	"Delivered-To", "Errors-To", "Return-Receipt-To", "TLS-Required",
 }
 
 // dropSignature reports a DKIM-Signature that cannot survive the surgery: the
