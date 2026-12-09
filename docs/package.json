@@ -16,9 +16,9 @@
     "docs:preview": "vitepress preview"
   },
   "devDependencies": {
-    "mermaid": "^12.3.0",
+    "mermaid": "^12.4.1",
     "vitepress": "1.6.4",
-    "vitepress-openapi": "^0.2.16",
+    "vitepress-openapi": "^0.2.23",
     "vitepress-plugin-mermaid": "^2.0.17",
     "yaml": "^2.9.1"
   },
