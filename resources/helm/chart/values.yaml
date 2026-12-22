@@ -88,7 +88,13 @@ workload: edge
 # Image pull Secrets for every pod spec (the Edge, the operator and the hook
 # Jobs), as a list of {name: ...}. Empty renders no imagePullSecrets.
 imagePullSecrets: []
+edgeControlTLS:
+  identitySecretName: thinpost-edge-control
+  clientCAConfigMapName: ''
+
 control:
+  podAnnotations: {}
+  edgeServerCAConfigMapName: ''
   # Extra annotations for the operator Deployment metadata.
   deploymentAnnotations: {}
   # Restart the operator when its control client Secret renews (needs the

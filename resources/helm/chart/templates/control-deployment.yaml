@@ -14,6 +14,9 @@ metadata:
     # (internal/controlbridge/environment.go), and the same key signs leases,
     # so a renewed certificate is applied by a rolling restart.
     secret.reloader.stakater.com/reload: thinpost-control-client
+    {{- with .Values.control.edgeServerCAConfigMapName }}
+    configmap.reloader.stakater.com/reload: {{ join "," (list . $.Values.database.caConfigMap) | quote }}
+    {{- end }}
 {{- end }}
 {{- end }}
 spec:
@@ -28,6 +31,10 @@ spec:
     type: RollingUpdate
   template:
     metadata:
+      {{- with .Values.control.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       labels:
         app.kubernetes.io/name: thinpost-operator
     spec:
@@ -219,9 +226,21 @@ spec:
           defaultMode: 288
           secretName: thinpost-bounce-keyring
       - name: mail-control
+        {{- with .Values.control.edgeServerCAConfigMapName }}
+        projected:
+          defaultMode: 288
+          sources:
+            - secret:
+                name: thinpost-control-client
+                items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+            - configMap:
+                name: {{ . | quote }}
+                items: [{key: ca.crt, path: ca.crt}]
+        {{- else }}
         secret:
           defaultMode: 288
           secretName: thinpost-control-client
+        {{- end }}
       - name: mail-tracking
         secret:
           defaultMode: 288

@@ -97,6 +97,14 @@
       },
       "description": "Every public sending address, one network attachment, listener and certificate each. The first entry is the main IP."
     },
+    "edgeControlTLS": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "identitySecretName": { "type": "string", "minLength": 1 },
+        "clientCAConfigMapName": { "type": "string" }
+      }
+    },
     "control": {
       "type": "object",
       "required": [
@@ -203,6 +211,8 @@
           },
           "description": "Helm hook Jobs that migrate the schema and reopen the admission gate."
         },
+        "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
+        "edgeServerCAConfigMapName": { "type": "string" },
         "deploymentAnnotations": {
           "type": "object",
           "description": "Extra annotations for the operator Deployment metadata.",
