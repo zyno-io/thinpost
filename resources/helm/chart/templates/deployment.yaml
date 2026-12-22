@@ -202,9 +202,21 @@ spec:
               drop: [ALL]
       volumes:
         - name: control-tls
+          {{- with .Values.edgeControlTLS.clientCAConfigMapName }}
+          projected:
+            defaultMode: 288
+            sources:
+              - secret:
+                  name: {{ $.Values.edgeControlTLS.identitySecretName | quote }}
+                  items: [{key: tls.crt, path: tls.crt}, {key: tls.key, path: tls.key}]
+              - configMap:
+                  name: {{ . | quote }}
+                  items: [{key: ca.crt, path: ca.crt}]
+          {{- else }}
           secret:
-            secretName: thinpost-edge-control
+            secretName: {{ .Values.edgeControlTLS.identitySecretName }}
             defaultMode: 0440
+          {{- end }}
         - name: smtp-tls
           secret:
             secretName: {{ if $first.certificateSecret }}{{ $first.certificateSecret | quote }}{{ else }}thinpost-smtp-public{{ end }}
