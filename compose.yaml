@@ -121,7 +121,7 @@ services:
     restart: unless-stopped
 
   s3:
-    image: ministackorg/ministack:1.5.42@sha256:f215f6e18f314a772301a7bb64819d26d2b736739cce99ccc7b53048ffbb4b1f # ministack 1.5.42
+    image: ministackorg/ministack:1.6.3@sha256:b0ff5959b3ee059633857d43d10ae776411b66c026ada1751ff298d4ffd3bc50 # ministack 1.5.42
     network_mode: service:ctlnet
     environment:
       SERVICES: s3
@@ -191,7 +191,7 @@ services:
 
   # ---- local mail destination, DNS, sign-in and HTTPS --------------------
   mailpit:
-    image: axllent/mailpit:v1.34@sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e # mailpit v1.34
+    image: axllent/mailpit:v1.35@sha256:1f1a10999bb1ff72519f4d2693b1e08d878dd90f3beeb6abb5ecf1889f960721 # mailpit v1.34
     environment:
       MP_SMTP_BIND_ADDR: 0.0.0.0:25
       MP_UI_BIND_ADDR: 0.0.0.0:8025
