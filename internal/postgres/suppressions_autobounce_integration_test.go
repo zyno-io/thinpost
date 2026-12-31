@@ -172,6 +172,7 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 			{"5.1.8 sender", "rejected", 550, "RCPT", "5.1.8", "failed"},
 			{"5.1.11", "rejected", 550, "RCPT", "5.1.11", "failed"},
 			{"5.2.2 mailbox full", "rejected", 552, "RCPT", "5.2.2", "failed"},
+			{"5.4.1 without text", "rejected", 550, "RCPT", "5.4.1", "failed"},
 			{"5.7.1 at RCPT", "rejected", 550, "RCPT", "5.7.1", "failed"},
 			{"bare 551", "rejected", 551, "RCPT", "", "failed"},
 			{"bare 553", "rejected", 553, "RCPT", "", "failed"},
@@ -236,7 +237,7 @@ func TestAutomaticHardBounceSuppressionPostgres(t *testing.T) {
 	t.Run("expiring tier suppresses for 30 days", func(t *testing.T) {
 		for i, tc := range []struct {
 			enhanced, text string
-		}{{"5.2.1", ""}, {"5.1.6", ""}, {"", "No such user here"}, {"5.2.1", "mailbox disabled"}} {
+		}{{"5.2.1", ""}, {"5.1.6", ""}, {"", "No such user here"}, {"5.2.1", "mailbox disabled"}, {"5.4.1", "Recipient address rejected: Access denied."}} {
 			address := fmt.Sprintf("Soft%d@Example.COM", i)
 			s := send(app, address)
 			r := result(s, "rejected", 550, "RCPT", tc.enhanced)

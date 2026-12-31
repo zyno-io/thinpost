@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/zyno-io/thinpost/internal/delivery"
@@ -437,6 +438,13 @@ const hardBounceExpiry = "30 days"
 // suppress), 5.2.2 (mailbox full) and all 5.7.x.
 var hardBounceCodes = map[string]bool{"5.1.1": false, "5.1.3": false, "5.1.10": false, "5.2.1": true, "5.1.6": true}
 
+// unknownRecipientRouting is the text Exchange Online sends with 5.4.1 when the
+// recipient is not in the tenant's directory (Directory-Based Edge Blocking).
+// 5.4.1 itself means "no answer from host" (RFC 3463), so on its own it says
+// nothing about the recipient. The entry expires, because a new mailbox or a
+// misconfigured tenant gives the same reply until the directory is right.
+const unknownRecipientRouting = "recipient address rejected: access denied"
+
 // bareRejectionPolicyWords marks reply text that describes a policy or
 // reputation block rather than a missing mailbox (Exim's bare 550 "Sender
 // verify failed" concerns our own bounce address, for example).
@@ -451,11 +459,12 @@ var misplacedEnhancedCode = regexp.MustCompile(`(?:^|[^0-9.])([245]\.\d{1,3}\.\d
 // the recipient itself, and whether the resulting entry expires: an RCPT TO
 // reply of 5xx whose enhanced status is in hardBounceCodes, or a bare 550 (no
 // enhanced status) whose cleaned text is present and passes the policy-word
-// guard. A bare reply whose text carries an enhanced code elsewhere is judged
-// by that code alone, and only a 5.x.x code in hardBounceCodes counts. A rejection at MAIL FROM or DATA describes the sender, IP or content
-// and never suppresses a recipient; neither does any other code. stage and
-// enhanced are the normalized values written to the row. The text is read only
-// for the bare-550 guard and can only prevent a suppression. Only an
+// guard, or a 5.4.1 with Exchange Online's unknown-recipient text. A bare reply
+// whose text carries an enhanced code elsewhere is judged by that code under
+// the same rules. A rejection at MAIL FROM or DATA describes the sender, IP or
+// content and never suppresses a recipient; neither does any other code. stage
+// and enhanced are the normalized values written to the row. The text is read
+// only for a bare 550 and for 5.4.1; without it neither suppresses. Only an
 // SMTP-permitted attempt can carry a code, so this cannot fire for the local
 // null_mx/domain_not_found/policy outcomes or bounce receipts.
 func hardBounceSuppression(outcome string, code int, stage, enhanced, text string) (suppress, expiring bool) {
@@ -473,6 +482,10 @@ func hardBounceSuppression(outcome string, code int, stage, enhanced, text strin
 		} else {
 			return true, true
 		}
+	}
+	if enhanced == "5.4.1" {
+		match := strings.Contains(strings.ToLower(text), unknownRecipientRouting)
+		return match, match
 	}
 	expiring, ok := hardBounceCodes[enhanced]
 	return ok, expiring
