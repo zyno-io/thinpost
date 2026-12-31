@@ -364,7 +364,7 @@ export async function installMocks(page: Page, options: MockOptions = {}) {
                 { id: '91'.repeat(16), address: 'bounced.user@example.org', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-05T09:30:00Z', source_message_id: MSG_PLAIN },
                 { id: '92'.repeat(16), address: 'unsubscribed@example.net', reason: 'unsubscribe', origin: 'recipient', created_at: '2026-10-04T09:30:00Z' },
                 { id: '93'.repeat(16), address: 'blocked.by.operator@a-very-long-domain-name.example.com', reason: 'manual', origin: 'console', created_at: '2026-10-03T09:30:00Z' },
-                // An automatic hard bounce of the weaker kind (5.2.1, 5.1.6, a bare 550) lapses 30 days after the latest bounce.
+                // An automatic hard bounce of the weaker kind (5.2.1, 5.1.6, Microsoft 365's 5.4.1, a bare 550) lapses 30 days after the latest bounce.
                 { id: '94'.repeat(16), address: 'mailbox.moved@example.org', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-02T09:30:00Z', expires_at: new Date(Date.now() + 12 * 86_400_000).toISOString() },
                 { id: '95'.repeat(16), address: 'no.such.user@example.net', reason: 'hard_bounce', origin: 'recipient', created_at: '2026-10-01T09:30:00Z' }
             ];
