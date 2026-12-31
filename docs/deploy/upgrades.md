@@ -215,6 +215,10 @@ The HTTP send routes now accept any header that is not reserved, instead of five
 
 SMTP mail prepared by an upgraded control replica no longer carries a client's `Received-SPF`, `Delivered-To`, `Errors-To`, `Return-Receipt-To` or `TLS-Required` field (see [What Thinpost changes in your message](/guide/smtp#what-thinpost-changes-in-your-message)). There is no schema change. A message prepared before the upgrade, or by an older replica during it, keeps them. A client DKIM signature that covers one of them is dropped, as for the other removed fields.
 
+## Microsoft 365 unknown recipients
+
+A `RCPT TO` rejection with `5.4.1` and the text "Recipient address rejected: Access denied", which Microsoft 365 sends when an organization has no such recipient, now adds a `hard_bounce` suppression that expires after 30 days. There is no schema change and no backfill: an address that failed this way before the upgrade is added the next time it fails. See [Suppressions](/guide/suppressions#where-entries-come-from).
+
 ## Upgrading the edge
 
 The edge release is independent. Its Deployment uses `Recreate`, so an upgrade stops the old pod and starts a new one, and sending pauses briefly. Bounce senders retry. The control plane reconnects and the edge replays any results it has not had acknowledged.

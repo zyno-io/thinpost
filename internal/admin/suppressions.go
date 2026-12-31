@@ -43,9 +43,9 @@ type Suppression struct {
 	Origin          string    `json:"origin"`
 	CreatedAt       time.Time `json:"created_at"`
 	SourceMessageID string    `json:"source_message_id,omitempty"`
-	// ExpiresAt is set only on an automatic hard bounce that lapses (5.2.1, 5.1.6
-	// and a bare 550 last 30 days from the latest bounce). Absent means the entry
-	// never expires. An expired entry is not returned at all.
+	// ExpiresAt is set only on an automatic hard bounce that lapses (5.2.1, 5.1.6,
+	// Microsoft 365's 5.4.1 and a bare 550 last 30 days from the latest bounce).
+	// Absent means the entry never expires. An expired entry is not returned at all.
 	ExpiresAt *time.Time `json:"expires_at,omitempty"`
 }
 
